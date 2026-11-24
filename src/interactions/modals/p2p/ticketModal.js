@@ -30,6 +30,19 @@ export const p2pAmountModalHandler = {
         const isBuy = tradeType === 'buy';
         const isKyc = kycType === 'kyc';
 
+        // Guard: Verify KYC status if user selected KYC-enabled trade
+        if (isKyc) {
+            const { checkMemberKycVerified, getKycPortalChannelMention } = await import('../../../services/kycService.js');
+            const isVerified = await checkMemberKycVerified(interaction.guild, interaction.member);
+            if (!isVerified) {
+                const kycChannelStr = await getKycPortalChannelMention(interaction.guild);
+                return await replyUserError(interaction, {
+                    type: ErrorTypes.VALIDATION,
+                    message: `❌ **You are not KYC verified!**\n\nFor getting KYC verified, check out ${kycChannelStr} in **KYC Verification**.\n\n*Alternatively, you can choose **${isBuy ? 'Buy without KYC' : 'Sell without KYC'}** to trade immediately.*`
+                });
+            }
+        }
+
         const config = await getP2PConfig(interaction.guildId);
         if (config?.disabled) {
             return await replyUserError(interaction, {

@@ -84,6 +84,125 @@ export async function isUserKycVerified(guildId, userId) {
     return statusObj.status === 'verified';
 }
 
+/**
+ * Checks if a member is KYC verified either via DB status, assigned role, or staff permissions.
+ */
+export async function checkMemberKycVerified(guild, member) {
+    if (!guild || !member) return false;
+    const userId = member.id;
+
+    // 0. Explicit rejection check: If user status is explicitly rejected in DB, block immediately
+    const kycStatus = await getKycStatus(guild.id, userId).catch(() => null);
+    if (kycStatus && kycStatus.status === 'rejected') {
+        return false;
+    }
+
+    // 1. Check database verification status (approved in system)
+    if (kycStatus && kycStatus.status === 'verified') return true;
+    const isVerifiedDb = await isUserKycVerified(guild.id, userId).catch(() => false);
+    if (isVerifiedDb) return true;
+
+    // 2. Check configured KYC role
+    const kycConfig = await getKycConfig(guild.id).catch(() => null);
+    if (kycConfig?.roleId && member.roles?.cache?.has(kycConfig.roleId)) {
+        return true;
+    }
+
+    // 3. Fallback: check if member has any role containing 'kyc' or 'verified'
+    if (member.roles?.cache?.some(r => /kyc\s*verified|^verified$|kyc/i.test(r.name))) {
+        return true;
+    }
+
+    // 4. Fallback: Check kyc-verification-log / kyc-logs channel for past staff approval
+    try {
+        const guildChannels = await guild.channels.fetch().catch(() => null) || guild.channels.cache;
+        let logChannel = kycConfig?.logChannelId ? guildChannels.get(kycConfig.logChannelId) : null;
+        if (!logChannel && guildChannels) {
+            logChannel = guildChannels.find(c =>
+                c && c.isTextBased() && (
+                    (c.name.toLowerCase().includes('kyc') && c.name.toLowerCase().includes('log')) ||
+                    c.name.toLowerCase().includes('verification-log')
+                )
+            );
+        }
+        if (logChannel) {
+            const recentLogs = await logChannel.messages.fetch({ limit: 100 }).catch(() => null);
+            if (recentLogs && recentLogs.size > 0) {
+                const isApprovedInLogs = recentLogs.some(msg => {
+                    if (msg.embeds && msg.embeds.length > 0) {
+                        return msg.embeds.some(e => {
+                            const desc = e.description || '';
+                            const userMatches = desc.includes(userId) || desc.includes(`<@${userId}>`);
+                            const isApprovedAction = desc.includes('APPROVED') || desc.includes('Approved') || (e.title && e.title.includes('Approved'));
+                            return userMatches && isApprovedAction;
+                        });
+                    }
+                    return false;
+                });
+
+                if (isApprovedInLogs) {
+                    // Restore verified status in DB so future checks are instantaneous
+                    await saveKycStatus(guild.id, userId, { status: 'verified', restoredFromLog: true }).catch(() => null);
+                    return true;
+                }
+            }
+        }
+    } catch (err) {
+        logger.debug('Error checking KYC log channel fallback:', err.message);
+    }
+
+    // 5. Staff / Admin bypass
+    if (member.permissions?.has(PermissionFlagsBits.ManageGuild)) {
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * Gets the channel mention or name for the public KYC portal (#verify-yourself / #kyc-verification).
+ */
+export async function getKycPortalChannelMention(guild) {
+    if (!guild) return '#verify-yourself';
+    try {
+        const kycConfig = await getKycConfig(guild.id).catch(() => null);
+        const channels = await guild.channels.fetch().catch(() => null) || guild.channels.cache;
+
+        let targetChannel = null;
+        if (kycConfig?.channelId && channels) {
+            targetChannel = channels.get(kycConfig.channelId);
+        }
+
+        if (!targetChannel && channels) {
+            // Priority 1: Exact match or includes 'verify-yourself'
+            targetChannel = channels.find(c =>
+                c && c.isTextBased() && c.name.toLowerCase().includes('verify-yourself')
+            );
+
+            // Priority 2: General verification channel (strictly excluding log/ticket channels)
+            if (!targetChannel) {
+                targetChannel = channels.find(c =>
+                    c && c.isTextBased() && (
+                        c.name.toLowerCase().includes('kyc-verification') ||
+                        c.name.toLowerCase().includes('kyc-verify') ||
+                        c.name.toLowerCase().includes('id-verification') ||
+                        c.name.toLowerCase() === 'kyc' ||
+                        c.name.toLowerCase() === 'verify'
+                    ) &&
+                    !c.name.toLowerCase().includes('log') &&
+                    !c.name.toLowerCase().includes('ticket') &&
+                    !c.name.toLowerCase().startsWith('🔒-kyc-') &&
+                    !c.name.toLowerCase().startsWith('kyc-')
+                );
+            }
+        }
+
+        return targetChannel ? `<#${targetChannel.id}>` : '#verify-yourself';
+    } catch (err) {
+        return '#verify-yourself';
+    }
+}
+
 export async function startKycVerificationFlow(interaction, client) {
     const guild = interaction.guild;
     const member = interaction.member;
@@ -575,16 +694,20 @@ export async function rejectKyc(guild, userId, reason, staffMember, client, inte
 
     const kycConfig = await getKycConfig(guild.id);
 
-    // Remove Role if configured and user has it
-    if (kycConfig.roleId) {
+    // Remove Role if configured and any KYC/Verified roles from the member
+    try {
         const member = await guild.members.fetch(userId).catch(() => null);
-        if (member && member.roles.cache.has(kycConfig.roleId)) {
-            try {
-                await member.roles.remove(kycConfig.roleId, `KYC Revoked/Rejected by ${staffMember.user.tag}: ${reason}`);
-            } catch (err) {
-                logger.error(`Failed to remove KYC role from user ${userId}:`, err);
+        if (member) {
+            const rolesToRemove = member.roles.cache.filter(r =>
+                (kycConfig?.roleId && r.id === kycConfig.roleId) ||
+                /kyc\s*verified|^verified$|kyc/i.test(r.name)
+            );
+            for (const role of rolesToRemove.values()) {
+                await member.roles.remove(role.id, `KYC Revoked/Rejected by ${staffMember.user?.tag || staffMember.id}: ${reason}`).catch(() => null);
             }
         }
+    } catch (err) {
+        logger.error(`Failed to remove KYC role from user ${userId}:`, err);
     }
 
     // Update staff review message

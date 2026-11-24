@@ -3,7 +3,7 @@ import { wizardSelections } from '../../selectMenus/p2p/p2pWizardSelect.js';
 import { getFromDb, getP2PUserStatsKey } from '../../../utils/database.js';
 import { logger } from '../../../utils/logger.js';
 import { getP2PConfig, DEFAULT_P2P_CONFIG } from '../../../services/p2pService.js';
-import { getKycStatus } from '../../../services/kycService.js';
+import { getKycStatus, checkMemberKycVerified, getKycPortalChannelMention } from '../../../services/kycService.js';
 
 // ==================== STEP 1: Show Amount Modal ====================
 
@@ -13,6 +13,18 @@ export const p2pTradeButtonHandler = {
         const tradeType = args[0] || 'buy';
         const kycType = args[1] || 'kyc';
         const isBuy = tradeType === 'buy';
+
+        // Restriction: If user selects Buy/Sell with KYC, verify their KYC approval
+        if (kycType === 'kyc') {
+            const isVerified = await checkMemberKycVerified(interaction.guild, interaction.member);
+            if (!isVerified) {
+                const kycChannelStr = await getKycPortalChannelMention(interaction.guild);
+                return await interaction.reply({
+                    content: `❌ **You are not KYC verified!**\n\nFor getting KYC verified, check out ${kycChannelStr} in **KYC Verification**.\n\n*Alternatively, you can click **${isBuy ? '🟢 Buy without KYC' : '🔴 Sell without KYC'}** to trade immediately.*`,
+                    flags: MessageFlags.Ephemeral
+                });
+            }
+        }
 
         // Clear any previous wizard state
         const key = `${interaction.guildId}:${interaction.user.id}`;
