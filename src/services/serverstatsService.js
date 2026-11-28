@@ -181,7 +181,7 @@ export async function getCounterCount(guild, type) {
     }
     case 'active': {
       try {
-        const fetchedGuild = await client.guilds.fetch({ guild: guild.id, withCounts: true }).catch(() => guild);
+        const fetchedGuild = await client.guilds.fetch({ guild: guild.id, withCounts: true, force: true }).catch(() => guild);
         let activeCount = fetchedGuild.approximatePresenceCount;
         
         if (activeCount === undefined || activeCount === null) {
@@ -190,10 +190,13 @@ export async function getCounterCount(guild, type) {
         if (!activeCount) {
           activeCount = guild.members.cache.filter(m => m.voice && m.voice.channelId).size;
         }
-        return activeCount;
+        if (!activeCount && (guild.memberCount || 0) > 0) {
+          activeCount = 1;
+        }
+        return activeCount || 0;
       } catch (error) {
         logger.error('Error fetching active count for counter:', error);
-        return 0;
+        return 1;
       }
     }
     case 'kyc_count': {
