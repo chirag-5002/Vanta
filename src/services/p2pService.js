@@ -770,6 +770,14 @@ export async function autoDetectAndPublishDeal(channel, guildId, executorId = nu
     // Post to transactions-certificate if it exists
     await sendTransactionCertificate(channel.guild, dealRecord).catch(() => null);
 
+    // Update serverstats counters in real-time
+    try {
+        const { updateP2PCounters } = await import('./serverstatsService.js');
+        await updateP2PCounters(channel.client, channel.guild);
+    } catch (err) {
+        logger.error('Failed to update P2P counters on deal completion:', err);
+    }
+
     return dealRecord;
 }
 
