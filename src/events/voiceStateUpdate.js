@@ -9,6 +9,7 @@ import {
 import { sanitizeInput } from '../utils/validation.js';
 import { logger } from '../utils/logger.js';
 import { handleMusicVoiceState } from '../services/music/musicVoiceState.js';
+import { getServerCounters } from '../services/serverstatsService.js';
 
 const channelCreationCooldown = new Map();
 const VOICE_CREATE_COOLDOWN_MS = 2000;
@@ -26,6 +27,21 @@ export default {
 
         const guildId = newState.guild.id;
         const userId = newState.member.id;
+
+        // Auto-disconnect anyone who joins a locked stats counter channel (even admins who bypass Discord's Connect deny)
+        if (newState.channel) {
+            try {
+                const counters = await getServerCounters(client, guildId);
+                const isCounterChannel = Array.isArray(counters) && counters.some(c => c.channelId === newState.channel.id);
+                if (isCounterChannel) {
+                    await newState.member.voice.disconnect('ServerStats channels are read-only').catch(() => null);
+                    return;
+                }
+            } catch (err) {
+                logger.debug('Error checking counter channel in voiceStateUpdate:', err);
+            }
+        }
+
         const cooldownKey = `${guildId}-${userId}`;
         cleanupCooldownEntries();
 

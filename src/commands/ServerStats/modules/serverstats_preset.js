@@ -23,11 +23,30 @@ export async function handlePreset(interaction, client) {
     }
 
     try {
-        // 1. Create the category channel at the very top (position: 0)
+        // 1. Create the category channel at the very top (position: 0) with locked permissions
         const category = await guild.channels.create({
             name: categoryName,
             type: ChannelType.GuildCategory,
             position: 0,
+            permissionOverwrites: [
+                {
+                    id: guild.roles.everyone.id,
+                    allow: [PermissionFlagsBits.ViewChannel],
+                    deny: [
+                        PermissionFlagsBits.Connect,
+                        PermissionFlagsBits.SendMessages,
+                        PermissionFlagsBits.Speak
+                    ]
+                },
+                {
+                    id: client.user.id,
+                    allow: [
+                        PermissionFlagsBits.ViewChannel,
+                        PermissionFlagsBits.ManageChannels,
+                        PermissionFlagsBits.Connect
+                    ]
+                }
+            ],
             reason: `Stats Preset Category created by ${interaction.user.tag}`
         });
 
