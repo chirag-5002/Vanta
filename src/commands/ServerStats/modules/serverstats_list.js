@@ -59,13 +59,15 @@ export async function handleList(interaction, client) {
                        "**Active Now** - Online members (`active`)\n" +
                        "**KYC Verified** - KYC verified users count (`kyc_count`)\n" +
                        "**Total Transactions** - Completed P2P transactions (`transactions`)\n" +
-                       "**USDT Volume** - Total USDT volume processed (`usdt_volume`)",
+                       "**USDT Volume** - Total USDT volume processed (`usdt_volume`)\n" +
+                       "**Today's USDT Volume** - Today's USDT volume processed (`todays_usdt_volume`)",
                 inline: false
             });
 
             embed.addFields({
                 name: "**Usage Examples**",
-                value: "`/serverstats create type:members channel_type:voice category:Stats`\n" +
+                value: "`/serverstats preset`\n" +
+                       "`/serverstats create type:members channel_type:voice category:Stats`\n" +
                        "`/serverstats create type:usdt_volume channel_type:voice category:Stats view_role:@VIP`\n" +
                        "`/serverstats list`",
                 inline: false
@@ -91,7 +93,7 @@ export async function handleList(interaction, client) {
 
             const rawCount = await getCounterCount(guild, counter.type);
             const currentCount = typeof rawCount === 'number' ? rawCount.toLocaleString('en-US') : rawCount;
-            const status = (channel.name.includes(':') || channel.name.includes('·')) ? '✅ Active' : '⚠️ Not Updated';
+            const status = (channel.name.includes(':') || channel.name.includes('·') || channel.name.includes('│')) ? '✅ Active' : '⚠️ Not Updated';
             const viewRoleText = counter.viewRoleId ? `\n**Restricted Role:** <@&${counter.viewRoleId}>` : '';
 
             return {
@@ -108,7 +110,7 @@ export async function handleList(interaction, client) {
             name: "**Statistics**",
             value: `**Total Counters:** ${validCounters.length}\n**Active Counters:** ${validCounters.filter(c => {
                 const channel = guild.channels.cache.get(c.channelId);
-                return channel && (channel.name.includes(':') || channel.name.includes('·'));
+                return channel && (channel.name.includes(':') || channel.name.includes('·') || channel.name.includes('│'));
             }).length}\n**Next Update:** <t:${Math.floor(Date.now() / 1000) + 900}:R>`,
             inline: false
         });

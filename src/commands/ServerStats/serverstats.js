@@ -11,11 +11,46 @@ import { handlePreset } from './modules/serverstats_preset.js';
 
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 import { replyUserError, ErrorTypes } from '../../utils/errorHandler.js';
+
 export default {
     data: new SlashCommandBuilder()
         .setName("serverstats")
         .setDescription("Manage server statistics that track member counts and channel data")
         .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+        .addSubcommand(subcommand =>
+            subcommand
+                .setName("preset")
+                .setDescription("Automatically set up the complete stats category and all 6 channels")
+                .addStringOption(option =>
+                    option
+                        .setName("category_name")
+                        .setDescription("The name of the category to create (defaults to '📊 ICN NETWORK STATS')")
+                        .setRequired(false)
+                )
+                .addRoleOption(option =>
+                    option
+                        .setName("volume_view_role")
+                        .setDescription("Optional role allowed to view the USDT Volume channels (others will be hidden)")
+                        .setRequired(false)
+                )
+        )
+        .addSubcommand(subcommand =>
+            subcommand
+                .setName("setup-preset")
+                .setDescription("Automatically set up the complete stats category and all 6 channels")
+                .addStringOption(option =>
+                    option
+                        .setName("category_name")
+                        .setDescription("The name of the category to create (defaults to '📊 ICN NETWORK STATS')")
+                        .setRequired(false)
+                )
+                .addRoleOption(option =>
+                    option
+                        .setName("volume_view_role")
+                        .setDescription("Optional role allowed to view the USDT Volume channels (others will be hidden)")
+                        .setRequired(false)
+                )
+        )
         .addSubcommand(subcommand =>
             subcommand
                 .setName("create")
@@ -34,7 +69,8 @@ export default {
                             { name: "active now", value: "active" },
                             { name: "kyc verified", value: "kyc_count" },
                             { name: "total transactions", value: "transactions" },
-                            { name: "usdt volume", value: "usdt_volume" }
+                            { name: "usdt volume", value: "usdt_volume" },
+                            { name: "today's usdt volume", value: "todays_usdt_volume" }
                         )
                 )
                 .addStringOption(option =>
@@ -90,7 +126,8 @@ export default {
                             { name: "active now", value: "active" },
                             { name: "kyc verified", value: "kyc_count" },
                             { name: "total transactions", value: "transactions" },
-                            { name: "usdt volume", value: "usdt_volume" }
+                            { name: "usdt volume", value: "usdt_volume" },
+                            { name: "today's usdt volume", value: "todays_usdt_volume" }
                         )
                 )
         )
@@ -104,29 +141,16 @@ export default {
                         .setDescription("The ID of the tracker to delete")
                         .setRequired(true)
                 )
-        )
-        .addSubcommand(subcommand =>
-            subcommand
-                .setName("setup-preset")
-                .setDescription("Automatically set up the complete stats category and all 6 channels")
-                .addStringOption(option =>
-                    option
-                        .setName("category_name")
-                        .setDescription("The name of the category to create (defaults to '📊 ICN=STATS')")
-                        .setRequired(false)
-                )
-                .addRoleOption(option =>
-                    option
-                        .setName("volume_view_role")
-                        .setDescription("Optional role allowed to view the USDT Volume channel (others will be hidden)")
-                        .setRequired(false)
-                )
         ),
 
     async execute(interaction, guildConfig, client) {
         const subcommand = interaction.options.getSubcommand();
 
         switch (subcommand) {
+            case "preset":
+            case "setup-preset":
+                await handlePreset(interaction, client);
+                break;
             case "create":
                 await handleCreate(interaction, client);
                 break;
@@ -138,9 +162,6 @@ export default {
                 break;
             case "delete":
                 await handleDelete(interaction, client);
-                break;
-            case "setup-preset":
-                await handlePreset(interaction, client);
                 break;
             default:
                 await replyUserError(interaction, { type: ErrorTypes.VALIDATION, message: 'Unknown subcommand.' });

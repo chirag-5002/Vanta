@@ -7,7 +7,7 @@ import { replyUserError, ErrorTypes } from '../../../utils/errorHandler.js';
 
 export async function handlePreset(interaction, client) {
     const guild = interaction.guild;
-    const categoryName = interaction.options.getString("category_name") || "📊 ICN=STATS";
+    const categoryName = interaction.options.getString("category_name") || "📊 ICN NETWORK STATS";
     const volumeViewRole = interaction.options.getRole("volume_view_role");
 
     try {
@@ -23,7 +23,7 @@ export async function handlePreset(interaction, client) {
     }
 
     try {
-        // 1. Create the category channel at the very top
+        // 1. Create the category channel at the very top (position: 0)
         const category = await guild.channels.create({
             name: categoryName,
             type: ChannelType.GuildCategory,
@@ -31,14 +31,14 @@ export async function handlePreset(interaction, client) {
             reason: `Stats Preset Category created by ${interaction.user.tag}`
         });
 
-        // 2. Define the 6 stats preset channels
+        // 2. Define the 6 stats preset channels matching the ICN Network layout
         const presets = [
             { type: 'calendar', restrict: false },
-            { type: 'traders', restrict: false },
+            { type: 'members', restrict: false },
             { type: 'active', restrict: false },
-            { type: 'kyc_count', restrict: false },
             { type: 'transactions', restrict: false },
-            { type: 'usdt_volume', restrict: true }
+            { type: 'usdt_volume', restrict: Boolean(volumeViewRole) },
+            { type: 'todays_usdt_volume', restrict: Boolean(volumeViewRole) }
         ];
 
         const counters = await getServerCounters(client, guild.id);
@@ -48,13 +48,56 @@ export async function handlePreset(interaction, client) {
         for (let i = 0; i < presets.length; i++) {
             const preset = presets[i];
 
-            // Avoid creating duplicate types if one already exists, but move their channel to the category!
+            // Build locked channel permission overwrites:
+            // @everyone: ViewChannel allowed, Connect/SendMessages/Speak denied (locked padlock 🔒)
+            const permissionOverwrites = [
+                {
+                    id: guild.roles.everyone.id,
+                    allow: [PermissionFlagsBits.ViewChannel],
+                    deny: [
+                        PermissionFlagsBits.Connect,
+                        PermissionFlagsBits.SendMessages,
+                        PermissionFlagsBits.Speak
+                    ]
+                },
+                {
+                    id: client.user.id,
+                    allow: [
+                        PermissionFlagsBits.ViewChannel,
+                        PermissionFlagsBits.ManageChannels,
+                        PermissionFlagsBits.Connect
+                    ]
+                }
+            ];
+
+            // If volume view role is specified and preset is restricted
+            if (preset.restrict && volumeViewRole) {
+                permissionOverwrites[0].allow = [];
+                permissionOverwrites[0].deny.push(PermissionFlagsBits.ViewChannel);
+                permissionOverwrites.push({
+                    id: volumeViewRole.id,
+                    allow: [PermissionFlagsBits.ViewChannel],
+                    deny: [
+                        PermissionFlagsBits.Connect,
+                        PermissionFlagsBits.SendMessages,
+                        PermissionFlagsBits.Speak
+                    ]
+                });
+            }
+
+            // Check if counter already exists
             const duplicate = counters.find(c => c.type === preset.type);
             if (duplicate) {
-                const channel = guild.channels.cache.get(duplicate.channelId);
+                let channel = guild.channels.cache.get(duplicate.channelId);
+                if (!channel) {
+                    try {
+                        channel = await guild.channels.fetch(duplicate.channelId);
+                    } catch {}
+                }
                 if (channel) {
                     try {
                         await channel.setParent(category.id, { lockPermissions: false });
+                        await channel.permissionOverwrites.set(permissionOverwrites);
                         createdChannels.push({ channel, counter: duplicate });
                     } catch (err) {
                         logger.error(`Failed to move existing stats channel ${channel.id} to new category:`, err);
@@ -64,37 +107,12 @@ export async function handlePreset(interaction, client) {
             }
 
             const baseChannelName = getCounterBaseName(preset.type);
-            const permissionOverwrites = [
-                {
-                    id: guild.roles.everyone.id,
-                    deny: [PermissionFlagsBits.Connect]
-                }
-            ];
-
-            // If it is the restricted USDT Volume channel, apply overwrites
-            if (preset.restrict && volumeViewRole) {
-                permissionOverwrites[0].deny.push(PermissionFlagsBits.ViewChannel);
-                permissionOverwrites.push(
-                    {
-                        id: volumeViewRole.id,
-                        allow: [PermissionFlagsBits.ViewChannel],
-                        deny: [PermissionFlagsBits.Connect]
-                    }
-                );
-            }
-
-            permissionOverwrites.push(
-                {
-                    id: client.user.id,
-                    allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels]
-                }
-            );
 
             const channel = await guild.channels.create({
                 name: baseChannelName,
                 type: ChannelType.GuildVoice,
                 parent: category.id,
-                permissionOverwrites: permissionOverwrites.length > 0 ? permissionOverwrites : undefined,
+                permissionOverwrites: permissionOverwrites,
                 reason: `Stats Preset Counter Channel (${preset.type}) created by ${interaction.user.tag}`
             });
 
@@ -124,15 +142,15 @@ export async function handlePreset(interaction, client) {
         }
 
         // Apply immediately
-        for (const { channel, counter } of createdChannels) {
+        for (const { counter } of createdChannels) {
             await updateCounter(client, guild, counter);
         }
 
         const successMessage = `**Stats Preset Configured Successfully!**\n\n` +
-            `• Created category: ${category}\n` +
-            `• Created **${createdChannels.length}** counter channels inside it.\n` +
-            (volumeViewRole ? `• Restricted **USDT Volume** visibility to: ${volumeViewRole}\n` : '') +
-            `\nThese channels will automatically update every 15 minutes! Use \`/serverstats list\` to manage them.`;
+            `• Category: ${category}\n` +
+            `• Created/Updated **${createdChannels.length}** locked counter channels inside it.\n` +
+            (volumeViewRole ? `• Restricted **Volume** visibility to: ${volumeViewRole}\n` : '') +
+            `\nAll channels are locked (read-only) and will automatically sync in real-time on P2P/member events and every 15 minutes! Use \`/serverstats list\` to inspect them.`;
 
         await InteractionHelper.safeEditReply(interaction, {
             embeds: [successEmbed(successMessage)]

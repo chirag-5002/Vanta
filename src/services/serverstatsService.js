@@ -9,8 +9,8 @@ import botConfig from '../config/bot.js';
 
 export const COUNTER_TYPE_CONFIG = {
   members: {
-    label: 'Members + Bots',
-    baseName: 'Members & Bots',
+    label: 'Total Members',
+    baseName: 'Total Members',
     emoji: '👥'
   },
   members_only: {
@@ -25,7 +25,7 @@ export const COUNTER_TYPE_CONFIG = {
   },
   calendar: {
     label: 'Calendar Date',
-    baseName: 'Calendar Date',
+    baseName: 'Date',
     emoji: '📅'
   },
   traders: {
@@ -49,9 +49,14 @@ export const COUNTER_TYPE_CONFIG = {
     emoji: '🔄'
   },
   usdt_volume: {
-    label: 'USDT Volume',
-    baseName: 'USDT Volume',
-    emoji: '💰'
+    label: 'Total USDT Volume',
+    baseName: 'Total Volume',
+    emoji: '💵'
+  },
+  todays_usdt_volume: {
+    label: "Today's USDT Volume",
+    baseName: "Today's Volume",
+    emoji: '📈'
   }
 };
 
@@ -75,12 +80,23 @@ export function getCounterEmoji(type) {
   return getCounterConfig(type).emoji;
 }
 
+export function formatVolumeUsdt(vol) {
+  const num = typeof vol === 'number' ? vol : parseFloat(vol) || 0;
+  if (num >= 1000000) {
+    const formatted = (num / 1000000).toFixed(1).replace(/\.0$/, '');
+    return `${formatted}M`;
+  }
+  return Math.floor(num).toLocaleString('en-US');
+}
+
 export function formatCounterChannelName(type, count) {
   const formattedCount = typeof count === 'number' ? count.toLocaleString('en-US') : count;
 
   switch (type) {
     case 'calendar':
       return `📅│${formattedCount}`;
+    case 'members':
+      return `👥│Total Members: ${formattedCount}`;
     case 'traders':
       return `👥│Total Traders: ${formattedCount}`;
     case 'active':
@@ -90,7 +106,9 @@ export function formatCounterChannelName(type, count) {
     case 'transactions':
       return `🔄│Transactions: ${formattedCount}`;
     case 'usdt_volume':
-      return `💰│USDT Volume: ${formattedCount}`;
+      return `💵│Total Volume: ${formatVolumeUsdt(count)} USDT`;
+    case 'todays_usdt_volume':
+      return `📈│Today's Volume: ${formatVolumeUsdt(count)} USDT`;
     default: {
       const template = botConfig.counters?.defaults?.channelName || '{name}-{count}';
       const baseName = getCounterBaseName(type);
@@ -152,24 +170,14 @@ export async function getCounterCount(guild, type) {
       return stats.humanCount;
     }
     case 'calendar': {
-      const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
       const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      
-      const getOrdinalSuffix = (day) => {
-        if (day > 3 && day < 21) return 'th';
-        switch (day % 10) {
-          case 1:  return "st";
-          case 2:  return "nd";
-          case 3:  return "rd";
-          default: return "th";
-        }
-      };
-
       const now = new Date();
-      const dayName = days[now.getDay()];
-      const dateNum = now.getDate();
-      const monthName = months[now.getMonth()];
-      return `${dayName}, ${monthName} ${dateNum}${getOrdinalSuffix(dateNum)}`;
+      const istString = now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+      const istDate = new Date(istString);
+      const dateNum = istDate.getDate();
+      const monthName = months[istDate.getMonth()];
+      const year = istDate.getFullYear();
+      return `${dateNum} ${monthName} ${year}`;
     }
     case 'active': {
       try {
@@ -266,6 +274,29 @@ export async function getCounterCount(guild, type) {
         return Math.floor(totalVolume);
       } catch (error) {
         logger.error('Error fetching USDT volume for counter:', error);
+        return 0;
+      }
+    }
+    case 'todays_usdt_volume': {
+      try {
+        const dealsKey = getP2PDealsKey(guild.id);
+        const rawDeals = await getFromDb(dealsKey, []);
+        const deals = Array.isArray(rawDeals) ? rawDeals : [];
+        const completed = deals.filter(d => d.status === 'Completed');
+        const now = new Date();
+        const istToday = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+        const todaysVolume = completed
+          .filter(d => {
+            if (!d.timestamp) return false;
+            const dealDate = new Date(d.timestamp).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+            return dealDate === istToday;
+          })
+          .reduce((acc, d) => acc + (parseFloat(d.usdtAmount) || 0), 0);
+
+        return Math.floor(todaysVolume);
+      } catch (error) {
+        logger.error("Error fetching today's USDT volume for counter:", error);
         return 0;
       }
     }
@@ -458,7 +489,7 @@ export async function updateP2PCounters(client, guild) {
   try {
     const counters = await getServerCounters(client, guild.id);
     for (const counter of counters) {
-      if (counter && ['traders', 'transactions', 'usdt_volume'].includes(counter.type)) {
+      if (counter && ['traders', 'transactions', 'usdt_volume', 'todays_usdt_volume'].includes(counter.type)) {
         await updateCounter(client, guild, counter);
       }
     }

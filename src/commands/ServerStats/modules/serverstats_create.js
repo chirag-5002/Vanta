@@ -46,27 +46,30 @@ export async function handleCreate(interaction, client) {
         const permissionOverwrites = [
             {
                 id: guild.roles.everyone.id,
-                deny: [PermissionFlagsBits.Connect]
+                allow: [PermissionFlagsBits.ViewChannel],
+                deny: targetChannelType === ChannelType.GuildVoice
+                    ? [PermissionFlagsBits.Connect, PermissionFlagsBits.SendMessages, PermissionFlagsBits.Speak]
+                    : [PermissionFlagsBits.SendMessages]
+            },
+            {
+                id: client.user.id,
+                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Connect]
             }
         ];
 
         if (viewRole) {
+            permissionOverwrites[0].allow = [];
             permissionOverwrites[0].deny.push(PermissionFlagsBits.ViewChannel);
             permissionOverwrites.push(
                 {
                     id: viewRole.id,
                     allow: [PermissionFlagsBits.ViewChannel],
-                    deny: [PermissionFlagsBits.Connect]
+                    deny: targetChannelType === ChannelType.GuildVoice
+                        ? [PermissionFlagsBits.Connect, PermissionFlagsBits.SendMessages, PermissionFlagsBits.Speak]
+                        : [PermissionFlagsBits.SendMessages]
                 }
             );
         }
-
-        permissionOverwrites.push(
-            {
-                id: client.user.id,
-                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels]
-            }
-        );
 
         const targetChannel = await guild.channels.create({
             name: baseChannelName,
