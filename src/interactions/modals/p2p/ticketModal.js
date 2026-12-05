@@ -136,7 +136,7 @@ export const p2pAmountModalHandler = {
         const amount = amountVal.toString();
 
         const isOverLimit = isBuy && amountVal > ONLINE_PAYMENT_MAX_USDT;
-        const autoMethod = isBuy ? (isOverLimit ? 'CDM' : ONLINE_PAYMENT_METHOD) : null;
+        const autoMethod = isOverLimit ? 'CDM' : null;
 
         // Store amount and routing in wizard selections
         const key = `${interaction.guildId}:${interaction.user.id}`;
@@ -156,10 +156,10 @@ export const p2pAmountModalHandler = {
                     `> Orders starting from **301 USDT** are exclusively processed via **Cash Deposit Machine (CDM)** for maximum bank security and zero freeze risk.`;
             } else {
                 const variantInfo = resolveWebsiteVariantInfo(amountVal);
-                routingNotice = `\n\n💳 **Payment Method:** **Online Payment** (Website Payment Gateway • No per-user daily limit up to **${ONLINE_PAYMENT_MAX_USDT} USDT**).`;
+                routingNotice = `\n\n💳 **Available Payment Methods:** **Online Payment** (Website Gateway • No daily limit up to **${ONLINE_PAYMENT_MAX_USDT} USDT**) or **CDM (Cash Deposit Machine)**.`;
                 if (variantInfo.isGapAmount) {
                     const tiersList = WEBSITE_PAYMENT_VARIANTS.map(v => `\`${v.rangeText}\``).join(', ');
-                    routingNotice += `\n> ℹ️ **Gateway Variant Notice:** Available website tiers are ${tiersList} USDT. Your amount (\`${amountVal} USDT\`) falls between tiers — you may continue and our staff will guide you after claim, or pick an amount within those tiers.`;
+                    routingNotice += `\n> ℹ️ **Gateway Variant Notice:** If choosing **Online Payment**, supported website tiers are ${tiersList} USDT. Your amount (\`${amountVal} USDT\`) falls between tiers — you may continue (or choose **CDM**) and our staff will guide you after claim.`;
                 }
             }
         }

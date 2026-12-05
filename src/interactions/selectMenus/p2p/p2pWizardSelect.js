@@ -28,18 +28,21 @@ export function buildWizardComponents(tradeType, kycType, selectedPayment = null
             ];
             selectedPayment = 'CDM';
         } else {
-            // 50 - 300 USDT: Website Online Payment Gateway (no per-user daily cap)
+            // 50 - 300 USDT: Both Online Payment (Website Gateway) and CDM are available
             paymentOptions = [
                 {
                     label: 'Online Payment',
                     value: ONLINE_PAYMENT_METHOD,
                     emoji: '💳',
                     description: `Website payment gateway ($50 - $${ONLINE_PAYMENT_MAX_USDT}, no daily limit)`
+                },
+                {
+                    label: 'CDM (Cash Deposit Machine)',
+                    value: 'CDM',
+                    emoji: '🏧',
+                    description: 'Deposit cash via CDM machine (available for all amounts)'
                 }
             ];
-            if (!selectedPayment || selectedPayment === 'CDM') {
-                selectedPayment = ONLINE_PAYMENT_METHOD;
-            }
         }
     } else {
         // Sell USDT: User chooses payout method
