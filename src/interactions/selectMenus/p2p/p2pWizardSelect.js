@@ -1,6 +1,6 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, MessageFlags } from 'discord.js';
 import { logger } from '../../../utils/logger.js';
-import { getP2PPaymentConfig } from '../../../services/p2pService.js';
+import { getP2PPaymentConfig, ONLINE_PAYMENT_METHOD, ONLINE_PAYMENT_MAX_USDT } from '../../../services/p2pService.js';
 
 // Export memory store for transient select menu state
 export const wizardSelections = new Map();
@@ -14,42 +14,31 @@ export function buildWizardComponents(tradeType, kycType, selectedPayment = null
     let paymentOptions = [];
 
     if (isBuy) {
-        const isOver260 = (amountVal !== null && amountVal > 260);
-        const wouldExceedDaily = (amountVal !== null && (dailyOnlineSpent + amountVal > 260));
+        const isOver300 = (amountVal !== null && amountVal > ONLINE_PAYMENT_MAX_USDT);
 
-        if (isOver260 || wouldExceedDaily) {
-            // Buy > 260 USDT or daily online limit (260 USDT) exceeded: ONLY CDM allowed!
+        if (isOver300) {
+            // Buy > 300 USDT (301+): ONLY CDM allowed
             paymentOptions = [
                 {
                     label: 'CDM (Cash Deposit Machine)',
                     value: 'CDM',
                     emoji: '🏧',
-                    description: isOver260 ? 'Mandatory for transactions > 260 USDT' : 'Daily online limit (260 USDT) reached'
+                    description: `Mandatory for transactions > ${ONLINE_PAYMENT_MAX_USDT} USDT`
                 }
             ];
-            // Auto-select CDM
-            if (!selectedPayment) {
-                selectedPayment = 'CDM';
-            }
+            selectedPayment = 'CDM';
         } else {
-            // Up to 260 USDT and within daily online limit: UPI & IMPS available
-            const remainingDaily = Math.max(0, 260 - dailyOnlineSpent);
+            // 50 - 300 USDT: Website Online Payment Gateway (no per-user daily cap)
             paymentOptions = [
                 {
-                    label: 'UPI',
-                    value: 'UPI',
-                    emoji: '📱',
-                    description: `Daily Limit: ${remainingDaily.toFixed(0)} USDT remaining`
-                },
+                    label: 'Online Payment',
+                    value: ONLINE_PAYMENT_METHOD,
+                    emoji: '💳',
+                    description: `Website payment gateway ($50 - $${ONLINE_PAYMENT_MAX_USDT}, no daily limit)`
+                }
             ];
-
-            if (!config || config.impsAccount) {
-                paymentOptions.push({
-                    label: 'IMPS',
-                    value: 'IMPS',
-                    emoji: '🏦',
-                    description: `Daily Limit: ${remainingDaily.toFixed(0)} USDT remaining`
-                });
+            if (!selectedPayment || selectedPayment === 'CDM') {
+                selectedPayment = ONLINE_PAYMENT_METHOD;
             }
         }
     } else {

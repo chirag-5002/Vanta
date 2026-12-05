@@ -565,11 +565,11 @@ export async function claimTicket(channel, claimer) {
 
     // Fallback: If p2pTrade was not directly attached to ticketData, auto-detect from ticket reason
     if (!p2pTrade && ticketData.reason) {
-      const reasonMatch = ticketData.reason.match(/(Buy|Sell)\s+([\d.]+)\s+USDT\s+via\s+([^\s(]+)(?:\s+\(([^)]+)\))?/i);
+      const reasonMatch = ticketData.reason.match(/(Buy|Sell)\s+([\d.]+)\s+USDT\s+via\s+([^(]+?)(?:\s+\(([^)]+)\))?$/i);
       if (reasonMatch) {
         const isBuy = reasonMatch[1].toLowerCase() === 'buy';
         const amountVal = parseFloat(reasonMatch[2]) || 0;
-        const paymentMethod = reasonMatch[3].toUpperCase();
+        const paymentMethod = reasonMatch[3].trim().toUpperCase();
         const networkLabel = reasonMatch[4] || (isBuy ? 'USDT TRC20' : 'USDT BEP20');
         p2pTrade = {
           isBuy,
@@ -585,16 +585,46 @@ export async function claimTicket(channel, claimer) {
 
     if (p2pTrade && !ticketData.paymentDispatched) {
       try {
-        const { getP2PPaymentConfig, buildBuyPaymentEmbed, buildSellPaymentEmbed } = await import('./p2pService.js');
+        const {
+          DEFAULT_PAYMENT_CONFIG,
+          getP2PPaymentConfig,
+          buildBuyPaymentEmbed,
+          buildSellPaymentEmbed,
+          isOnlinePaymentMethod,
+          resolveSellWalletDetails
+        } = await import('./p2pService.js');
         const paymentConfig = await getP2PPaymentConfig(channel.guild.id);
         const { isBuy, paymentMethod, networkLabel, buyTotalInr, buyReceiveUsdt, amountVal, totalInrPayout } = p2pTrade;
 
         let paymentEmbed;
+        const dispatchComponents = [];
         if (isBuy) {
-          paymentEmbed = buildBuyPaymentEmbed(paymentMethod, paymentConfig, buyTotalInr, buyReceiveUsdt);
+          paymentEmbed = buildBuyPaymentEmbed(paymentMethod, paymentConfig, buyTotalInr, buyReceiveUsdt, amountVal);
           ticketData.p2pStep = 'waiting_payment_proof';
+          if (isOnlinePaymentMethod(paymentMethod)) {
+            const siteUrl = paymentConfig.websiteUrl || DEFAULT_PAYMENT_CONFIG.websiteUrl;
+            dispatchComponents.push(
+              new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                  .setLabel('🌐 Open Payment Website')
+                  .setStyle(ButtonStyle.Link)
+                  .setURL(siteUrl)
+              )
+            );
+          }
         } else {
           paymentEmbed = buildSellPaymentEmbed(networkLabel, paymentConfig, amountVal, totalInrPayout);
+          const { networkKey, walletAddress } = resolveSellWalletDetails(networkLabel, paymentConfig);
+          if (walletAddress) {
+            dispatchComponents.push(
+              new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                  .setCustomId(`p2p_copy_sell_address:${networkKey}`)
+                  .setLabel('📋 Copy Deposit Address')
+                  .setStyle(ButtonStyle.Secondary)
+              )
+            );
+          }
         }
 
         const claimerName = claimer?.tag || claimer?.username || 'Staff';
@@ -604,7 +634,8 @@ export async function claimTicket(channel, claimer) {
 
         await channel.send({
           content: `📢 <@${ticketData.userId}> **Official Payment Details have been unlocked by <@${claimer.id}>:**`,
-          embeds: [paymentEmbed]
+          embeds: [paymentEmbed],
+          ...(dispatchComponents.length > 0 ? { components: dispatchComponents } : {})
         });
 
         ticketData.paymentDispatched = true;

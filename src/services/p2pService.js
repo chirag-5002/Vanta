@@ -20,6 +20,7 @@ export const DEFAULT_P2P_CONFIG = {
 };
 
 export const DEFAULT_PAYMENT_CONFIG = {
+    websiteUrl: 'https://byteorbit.store/',
     upiId: 'amitsalianjk24-1@okaxis',
     upiQrUrl: null,
     impsAccount: '45729299372',
@@ -186,11 +187,74 @@ function formatTxHash(txHash) {
     return `\`${txHash}\``;
 }
 
+export const ONLINE_PAYMENT_METHOD = 'Online Payment';
+export const ONLINE_PAYMENT_MAX_USDT = 300;
+
+export const WEBSITE_PAYMENT_VARIANTS = [
+    { number: 1, label: 'Variant 1 (50-70)', rangeText: '50-70', min: 50, max: 70, base: 50 },
+    { number: 2, label: 'Variant 2 (100-150)', rangeText: '100-150', min: 100, max: 150, base: 100 },
+    { number: 3, label: 'Variant 3 (160-200)', rangeText: '160-200', min: 160, max: 200, base: 160 },
+    { number: 4, label: 'Variant 4 (201-300)', rangeText: '201-300', min: 201, max: 300, base: 201 },
+];
+
+/**
+ * Checks whether a payment method string represents the Online Payment gateway method.
+ */
+export function isOnlinePaymentMethod(method) {
+    const normalized = (method || '').trim().toUpperCase();
+    return normalized === 'ONLINE PAYMENT' || normalized === 'ONLINE_PAYMENT';
+}
+
+/**
+ * Maps a requested USDT amount (<= 300) to the corresponding website variant and PAYXX code.
+ */
+export function resolveWebsiteVariantInfo(requestedUsdt) {
+    const num = typeof requestedUsdt === 'number' ? requestedUsdt : parseFloat(requestedUsdt);
+    if (isNaN(num) || num <= 0) {
+        return {
+            matchedVariant: null,
+            nearestVariants: WEBSITE_PAYMENT_VARIANTS.slice(0, 2),
+            isGapAmount: true,
+            isWholeNumber: true,
+            payAmount: null,
+            payCode: 'PAY<amount>',
+        };
+    }
+
+    const isWholeNumber = Number.isInteger(num);
+    const payAmount = isWholeNumber ? num : Math.round(num);
+    const payCode = `PAY${payAmount}`;
+
+    const matchedVariant = WEBSITE_PAYMENT_VARIANTS.find(v => num >= v.min && num <= v.max) || null;
+
+    let nearestVariants = [];
+    if (!matchedVariant) {
+        if (num > 70 && num < 100) {
+            nearestVariants = [WEBSITE_PAYMENT_VARIANTS[0], WEBSITE_PAYMENT_VARIANTS[1]];
+        } else if (num > 150 && num < 160) {
+            nearestVariants = [WEBSITE_PAYMENT_VARIANTS[1], WEBSITE_PAYMENT_VARIANTS[2]];
+        } else if (num < 50) {
+            nearestVariants = [WEBSITE_PAYMENT_VARIANTS[0]];
+        } else {
+            nearestVariants = [WEBSITE_PAYMENT_VARIANTS[3]];
+        }
+    }
+
+    return {
+        matchedVariant,
+        nearestVariants,
+        isGapAmount: !matchedVariant,
+        isWholeNumber,
+        payAmount,
+        payCode,
+    };
+}
+
 /**
  * Builds payment instruction embed for BUY tickets based on payment method selected.
  */
-export function buildBuyPaymentEmbed(paymentMethod, config = DEFAULT_PAYMENT_CONFIG, totalInr = null, receiveUsdt = null) {
-    const method = (paymentMethod || '').toUpperCase();
+export function buildBuyPaymentEmbed(paymentMethod, config = DEFAULT_PAYMENT_CONFIG, totalInr = null, receiveUsdt = null, requestedUsdt = null) {
+    const method = (paymentMethod || '').trim().toUpperCase();
     const embed = new EmbedBuilder().setColor('#2ECC71');
 
     const numTotalInr = typeof totalInr === 'number' ? totalInr : parseFloat(totalInr);
@@ -199,7 +263,45 @@ export function buildBuyPaymentEmbed(paymentMethod, config = DEFAULT_PAYMENT_CON
     const receiveLine = (!isNaN(numReceiveUsdt) && numReceiveUsdt > 0) ? `🪙 **Net USDT You Receive:** \`${numReceiveUsdt.toFixed(2)} USDT\`\n\n` : (amountLine ? '\n' : '');
     const headerLine = amountLine + receiveLine;
 
-    if (method === 'UPI') {
+    if (isOnlinePaymentMethod(method)) {
+        const siteUrl = config.websiteUrl || DEFAULT_PAYMENT_CONFIG.websiteUrl;
+        const variantInfo = resolveWebsiteVariantInfo(requestedUsdt);
+        const variantsSummary = WEBSITE_PAYMENT_VARIANTS.map(v => `\`${v.rangeText}\``).join(' • ');
+
+        let variantInstruction = '';
+        if (variantInfo.matchedVariant) {
+            const v = variantInfo.matchedVariant;
+            const codeExplanation = variantInfo.payAmount !== v.base
+                ? `By default this variant sets **$${v.base}**, so enter code **\`${variantInfo.payCode}\`** to pay for your exact **$${variantInfo.payAmount}** order.`
+                : `This variant defaults to **$${v.base}** (enter **\`${variantInfo.payCode}\`** if an amount code is prompted).`;
+
+            variantInstruction =
+                `2. **Select Variant:** Choose **\`${v.label}\`** on the product page.\n` +
+                `3. **Enter Amount Code:** Apply code **\`${variantInfo.payCode}\`** — ${codeExplanation}\n`;
+        } else {
+            const nearestText = variantInfo.nearestVariants.map(v => `**\`${v.label}\`**`).join(' or ');
+            variantInstruction =
+                `2. **Select Variant:** Our site offers variants ${variantsSummary}. Since **${requestedUsdt} USDT** sits between tiers, please select ${nearestText} (or ask staff here if you want to adjust to one of the supported tiers).\n` +
+                `3. **Enter Amount Code:** Enter **\`${variantInfo.payCode}\`** as your amount code at checkout.\n`;
+        }
+
+        const decimalNote = !variantInfo.isWholeNumber
+            ? `\n> ℹ️ *Note: Gateway codes use whole USD numbers (rounded to \`${variantInfo.payCode}\`).*\n`
+            : '';
+
+        embed.setTitle('💳 Official Online Payment Instructions')
+            .setDescription(
+                headerLine +
+                `Complete your payment securely through our official payment gateway website:\n\n` +
+                `🌐 **Payment Website:** ${siteUrl}\n\n` +
+                `**Step-by-Step Instructions:**\n` +
+                `1. **Sign In:** Open the website link above and **Sign in with Google** *(First time only)*.\n` +
+                variantInstruction +
+                `4. **Upload Receipt:** Complete the payment and upload a **screenshot of your Order Receipt** right here in this ticket.\n` +
+                decimalNote +
+                `\n🛡️ *Once verified by our staff, your USDT will be released promptly.*`
+            );
+    } else if (method === 'UPI') {
         embed.setTitle('💳 Official UPI Payment Details')
             .setDescription(
                 headerLine +
@@ -333,6 +435,22 @@ export function getCurrentNightSession() {
 }
 
 /**
+ * Checks whether the interacting member is a P2P Staff member or Server Admin.
+ */
+export function isP2PStaffOrAdmin(config, interaction) {
+    const hasManageGuild = interaction?.memberPermissions?.has?.(PermissionFlagsBits.ManageGuild) || false;
+    const hasAdmin = interaction?.memberPermissions?.has?.(PermissionFlagsBits.Administrator) || false;
+    const hasStaffRole = Boolean(
+        config?.staffRoleId &&
+        interaction?.member &&
+        (interaction.member.roles?.cache?.has
+            ? interaction.member.roles.cache.has(config.staffRoleId)
+            : Array.isArray(interaction.member.roles) && interaction.member.roles.includes(config.staffRoleId))
+    );
+    return hasManageGuild || hasAdmin || hasStaffRole;
+}
+
+/**
  * Checks if transactions are currently restricted due to night hours (11 PM - 9 AM IST).
  * Returns false (allowed) if:
  * 1. It is currently daytime (09:00 - 23:00 IST).
@@ -344,11 +462,7 @@ export function isNightRestricted(config, interaction) {
     if (!nightSession) return false; // Daytime -> not restricted
 
     // Staff or Admin can always test and operate without being blocked
-    const isStaffOrAdmin = interaction?.memberPermissions?.has?.(PermissionFlagsBits.ManageGuild) ||
-        interaction?.memberPermissions?.has?.(PermissionFlagsBits.Administrator) ||
-        (config?.staffRoleId && interaction?.member?.roles?.cache?.has?.(config.staffRoleId));
-
-    if (isStaffOrAdmin) {
+    if (isP2PStaffOrAdmin(config, interaction)) {
         return false;
     }
 
@@ -361,22 +475,40 @@ export function isNightRestricted(config, interaction) {
 }
 
 /**
+ * Resolves official deposit wallet address, network key, and display label for SELL tickets.
+ */
+export function resolveSellWalletDetails(network, config = DEFAULT_PAYMENT_CONFIG) {
+    const net = (network || '').toUpperCase();
+
+    if (net.includes('ERC20')) {
+        return {
+            networkKey: 'ERC20',
+            label: 'USDT (ERC20)',
+            walletAddress: config.erc20Wallet || null,
+        };
+    }
+
+    if (net.includes('BEP20')) {
+        return {
+            networkKey: 'BEP20',
+            label: 'USDT (BEP20)',
+            walletAddress: config.bep20Wallet || null,
+        };
+    }
+
+    return {
+        networkKey: 'TRC20',
+        label: 'USDT (TRC20)',
+        walletAddress: config.trc20Wallet || null,
+    };
+}
+
+/**
  * Builds deposit wallet instruction embed for SELL tickets based on network selected.
  */
 export function buildSellPaymentEmbed(network, config = DEFAULT_PAYMENT_CONFIG, amountVal = null, totalInrPayout = null) {
-    const net = (network || '').toUpperCase();
     const embed = new EmbedBuilder().setColor('#E74C3C');
-
-    let walletAddress = config.trc20Wallet;
-    let label = 'USDT (TRC20)';
-
-    if (net.includes('USDT') && net.includes('ERC20')) {
-        walletAddress = config.erc20Wallet;
-        label = 'USDT (ERC20)';
-    } else if (net.includes('USDT') && net.includes('BEP20')) {
-        walletAddress = config.bep20Wallet;
-        label = 'USDT (BEP20)';
-    }
+    const { walletAddress, label } = resolveSellWalletDetails(network, config);
 
     const numAmount = typeof amountVal === 'number' ? amountVal : parseFloat(amountVal);
     const numPayout = typeof totalInrPayout === 'number' ? totalInrPayout : parseFloat(totalInrPayout);
@@ -389,7 +521,9 @@ export function buildSellPaymentEmbed(network, config = DEFAULT_PAYMENT_CONFIG, 
             payoutLine +
             `Please transfer your crypto to the official deposit wallet address below:\n\n` +
             `> **Network:** \`${label}\`\n` +
-            `> **Deposit Address:** \`${walletAddress}\`\n\n` +
+            `**Deposit Address:**\n` +
+            `\`\`\`\n${walletAddress || 'Not Configured'}\n\`\`\`\n` +
+            `💡 *Tip: Click **📋 Copy Deposit Address** below for instant mobile copying.*\n\n` +
             `📸 **Instruction:** Once sent, please upload your **Transaction Screenshot / Tx Hash link** in this ticket channel.`
         )
         .setFooter({ text: 'ICN Wallet Security • Ensure network matches before sending' });
@@ -572,7 +706,7 @@ export async function autoDetectDealFromChannel(channel, guildId) {
             if (ticketData.p2pTrade?.paymentMethod) {
                 paymentMethod = ticketData.p2pTrade.paymentMethod.toUpperCase();
             } else {
-                const methodMatch = reason.match(/via\s+(UPI|IMPS|CDM)/i);
+                const methodMatch = reason.match(/via\s+(Online Payment|UPI|IMPS|CDM)/i);
                 if (methodMatch) paymentMethod = methodMatch[1].toUpperCase();
             }
         } else {
@@ -645,7 +779,7 @@ export async function autoDetectDealFromChannel(channel, guildId) {
         usdAmount: usdtAmount || minLimit,
         txHash: txHash || null,
         dealInfo: isSell ? 'SELL USDT DEAL' : 'BUY USDT DEAL',
-        paymentMethod: paymentMethod || 'UPI',
+        paymentMethod: paymentMethod || (isSell ? 'UPI' : ONLINE_PAYMENT_METHOD),
         isSell
     };
 }
@@ -1104,25 +1238,6 @@ export async function logDeal(guildId, dealData, botId = null) {
 
     await updateUserStats(guildId, dealData.buyerId, record, botId);
     await updateUserStats(guildId, dealData.sellerId, record, botId);
-
-    // Track daily online spent (UPI/IMPS limit: 260 USDT) only when a Buy deal is successfully completed
-    const paymentMethodUpper = (dealData.paymentMethod || '').toUpperCase();
-    const isOnlineMethod = paymentMethodUpper === 'UPI' || paymentMethodUpper === 'IMPS';
-    const isBuyDeal = dealData.isBuy === true ||
-                      (dealData.dealInfo && dealData.dealInfo.toLowerCase().includes('buy')) ||
-                      (dealData.buyerId && dealData.buyerId !== 'server' && dealData.buyerId !== botId && (dealData.sellerId === botId || dealData.sellerId === 'server'));
-
-    if (record.status === 'Completed' && isBuyDeal && (isOnlineMethod || (!paymentMethodUpper && paymentMethodUpper !== 'CDM'))) {
-        const buyerId = dealData.buyerId;
-        if (buyerId && buyerId !== 'server' && buyerId !== botId) {
-            try {
-                await addDailyOnlineSpent(guildId, buyerId, dealData.usdtAmount);
-                logger.info(`[Daily Online Quota] Added ${dealData.usdtAmount} USDT to daily online spent for buyer ${buyerId}.`);
-            } catch (err) {
-                logger.error('[Daily Online Quota] Failed to update daily online spent in logDeal:', err);
-            }
-        }
-    }
 
     return record;
 }

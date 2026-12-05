@@ -1,7 +1,7 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, PermissionFlagsBits, MessageFlags, ChannelType } from 'discord.js';
 import { createTicket } from '../../../services/ticket.js';
 import { getFromDb, setInDb, getP2PUserStatsKey } from '../../../utils/database.js';
-import { getP2PConfig, getP2PPaymentConfig, buildBuyPaymentEmbed, buildSellPaymentEmbed, getUserDailyOnlineSpent, addDailyOnlineSpent, isNightRestricted } from '../../../services/p2pService.js';
+import { getP2PConfig, getP2PPaymentConfig, isNightRestricted, isP2PStaffOrAdmin, ONLINE_PAYMENT_METHOD, ONLINE_PAYMENT_MAX_USDT, WEBSITE_PAYMENT_VARIANTS, resolveWebsiteVariantInfo, isOnlinePaymentMethod } from '../../../services/p2pService.js';
 import { logger } from '../../../utils/logger.js';
 import { errorEmbed } from '../../../utils/embeds.js';
 import { wizardSelections, buildWizardComponents } from '../../selectMenus/p2p/p2pWizardSelect.js';
@@ -16,6 +16,23 @@ function safeGetField(fields, ...keys) {
         } catch (_) {
             // Ignore missing field errors
         }
+    }
+    return null;
+}
+
+function getTradeDisabledMessage(config, isBuy, interaction) {
+    // Allow Staff/Admins to test Buy/Sell flows even when toggled offline for public users
+    if (isP2PStaffOrAdmin(config, interaction)) {
+        return null;
+    }
+    if (config?.disabled) {
+        return '❌ **We are not doing any transactions right now. Soon we will operate.**';
+    }
+    if (isBuy && config?.buyDisabled) {
+        return '❌ **Buy transactions are currently offline. Soon we will operate.**';
+    }
+    if (!isBuy && config?.sellDisabled) {
+        return '❌ **Sell transactions are currently offline. Soon we will operate.**';
     }
     return null;
 }
@@ -44,24 +61,11 @@ export const p2pAmountModalHandler = {
         }
 
         const config = await getP2PConfig(interaction.guildId);
-        if (config?.disabled) {
+        const disabledMessage = getTradeDisabledMessage(config, isBuy, interaction);
+        if (disabledMessage) {
             return await replyUserError(interaction, {
                 type: ErrorTypes.VALIDATION,
-                message: `❌ **We are not doing any transactions right now. Soon we will operate.**`
-            });
-        }
-
-        if (isBuy && config?.buyDisabled) {
-            return await replyUserError(interaction, {
-                type: ErrorTypes.VALIDATION,
-                message: `❌ **Buy transactions are currently offline. Soon we will operate.**`
-            });
-        }
-
-        if (!isBuy && config?.sellDisabled) {
-            return await replyUserError(interaction, {
-                type: ErrorTypes.VALIDATION,
-                message: `❌ **Sell transactions are currently offline. Soon we will operate.**`
+                message: disabledMessage
             });
         }
 
@@ -131,33 +135,32 @@ export const p2pAmountModalHandler = {
 
         const amount = amountVal.toString();
 
-        const dailyOnlineSpent = isBuy ? await getUserDailyOnlineSpent(interaction.guildId, interaction.user.id) : 0;
-        const isOverLimit = isBuy && (amountVal > 260 || (dailyOnlineSpent + amountVal > 260));
-        const autoMethod = isOverLimit ? 'CDM' : null;
+        const isOverLimit = isBuy && amountVal > ONLINE_PAYMENT_MAX_USDT;
+        const autoMethod = isBuy ? (isOverLimit ? 'CDM' : ONLINE_PAYMENT_METHOD) : null;
 
-        // Store amount and limit tracking in wizard selections
+        // Store amount and routing in wizard selections
         const key = `${interaction.guildId}:${interaction.user.id}`;
         wizardSelections.set(key, {
             tradeType,
             kycType,
             amount,
             amountVal,
-            dailyOnlineSpent,
+            dailyOnlineSpent: 0,
             paymentMethod: autoMethod
         });
 
         let routingNotice = '';
         if (isBuy) {
-            if (amountVal > 260) {
-                routingNotice = `\n\n🏦 **High-Value Order Routing (> 260 USDT):**\n` +
-                    `> Orders above **260 USDT** are exclusively processed via **Cash Deposit Machine (CDM)** for maximum bank security and zero freeze risk. Online methods (UPI/IMPS) are disabled.`;
-            } else if (dailyOnlineSpent + amountVal > 260) {
-                routingNotice = `\n\n🏦 **Daily Online Quota Reached:**\n` +
-                    `> You have used **${dailyOnlineSpent.toFixed(2)} / 260 USDT** of your daily online quota.\n` +
-                    `> Adding **${amountVal} USDT** exceeds the daily cap of 260 USDT. **Cash Deposit Machine (CDM)** is automatically selected.`;
+            if (amountVal > ONLINE_PAYMENT_MAX_USDT) {
+                routingNotice = `\n\n🏦 **High-Value Order Routing (> ${ONLINE_PAYMENT_MAX_USDT} USDT):**\n` +
+                    `> Orders starting from **301 USDT** are exclusively processed via **Cash Deposit Machine (CDM)** for maximum bank security and zero freeze risk.`;
             } else {
-                const remaining = 260 - dailyOnlineSpent;
-                routingNotice = `\n\n💳 **Daily Online Quota:** **${remaining.toFixed(2)} USDT** remaining today for UPI/IMPS.`;
+                const variantInfo = resolveWebsiteVariantInfo(amountVal);
+                routingNotice = `\n\n💳 **Payment Method:** **Online Payment** (Website Payment Gateway • No per-user daily limit up to **${ONLINE_PAYMENT_MAX_USDT} USDT**).`;
+                if (variantInfo.isGapAmount) {
+                    const tiersList = WEBSITE_PAYMENT_VARIANTS.map(v => `\`${v.rangeText}\``).join(', ');
+                    routingNotice += `\n> ℹ️ **Gateway Variant Notice:** Available website tiers are ${tiersList} USDT. Your amount (\`${amountVal} USDT\`) falls between tiers — you may continue and our staff will guide you after claim, or pick an amount within those tiers.`;
+                }
             }
         }
 
@@ -178,7 +181,7 @@ export const p2pAmountModalHandler = {
 
         // Next + Cancel buttons and menus generated by builder helper
         const paymentConfig = await getP2PPaymentConfig(interaction.guildId);
-        const updatedComponents = buildWizardComponents(tradeType, kycType, autoMethod, null, paymentConfig, amountVal, dailyOnlineSpent);
+        const updatedComponents = buildWizardComponents(tradeType, kycType, autoMethod, null, paymentConfig, amountVal, 0);
 
         await interaction.reply({
             embeds: [embed],
@@ -197,24 +200,11 @@ export const p2pDetailsModalHandler = {
         const isBuy = tradeType === 'buy';
 
         const config = await getP2PConfig(interaction.guildId);
-        if (config?.disabled) {
+        const disabledMessage = getTradeDisabledMessage(config, isBuy, interaction);
+        if (disabledMessage) {
             return await replyUserError(interaction, {
                 type: ErrorTypes.VALIDATION,
-                message: `❌ **We are not doing any transactions right now. Soon we will operate.**`
-            });
-        }
-
-        if (isBuy && config?.buyDisabled) {
-            return await replyUserError(interaction, {
-                type: ErrorTypes.VALIDATION,
-                message: `❌ **Buy transactions are currently offline. Soon we will operate.**`
-            });
-        }
-
-        if (!isBuy && config?.sellDisabled) {
-            return await replyUserError(interaction, {
-                type: ErrorTypes.VALIDATION,
-                message: `❌ **Sell transactions are currently offline. Soon we will operate.**`
+                message: disabledMessage
             });
         }
 
@@ -249,7 +239,8 @@ export const p2pDetailsModalHandler = {
             const minLimit = config?.minTradeAmount !== undefined ? config.minTradeAmount : 50;
 
             const amountDisplay = selections.amount || minLimit.toString();
-            const paymentMethod = (selections.paymentMethod || 'UPI').toUpperCase();
+            const rawMethod = selections.paymentMethod || (isBuy ? ONLINE_PAYMENT_METHOD : 'UPI');
+            const paymentMethod = isOnlinePaymentMethod(rawMethod) ? ONLINE_PAYMENT_METHOD : rawMethod.toUpperCase();
             const networkRaw = selections.network || 'USDT_TRC20';
             const networkLabel = networkRaw.replace(/_/g, ' ').toUpperCase();
 
@@ -261,15 +252,12 @@ export const p2pDetailsModalHandler = {
             }
 
             const amountVal = parseFloat(amountDisplay) || 0;
-            if (isBuy && (paymentMethod === 'UPI' || paymentMethod === 'IMPS')) {
-                const dailyOnlineSpent = await getUserDailyOnlineSpent(interaction.guildId, interaction.user.id);
-                if (amountVal > 260 || (dailyOnlineSpent + amountVal > 260)) {
-                    wizardSelections.delete(key);
-                    return await interaction.followUp({
-                        content: `❌ **Daily Online Limit Exceeded:** Purchases over 260 USDT or cumulative daily online purchases > 260 USDT must use **Cash Deposit Machine (CDM)**. Your used quota today is \`${dailyOnlineSpent.toFixed(2)} / 260 USDT\`.\nPlease restart the trade and select **CDM**.`,
-                        flags: MessageFlags.Ephemeral
-                    });
-                }
+            if (isBuy && amountVal > ONLINE_PAYMENT_MAX_USDT && paymentMethod !== 'CDM') {
+                wizardSelections.delete(key);
+                return await interaction.followUp({
+                    content: `❌ **CDM Required:** Purchases from **301 USDT** onwards (> ${ONLINE_PAYMENT_MAX_USDT} USDT) must use **Cash Deposit Machine (CDM)**.\nPlease restart the trade and proceed with **CDM**.`,
+                    flags: MessageFlags.Ephemeral
+                });
             }
 
             // Clean up wizard selections

@@ -209,6 +209,31 @@ export const p2pAutologTicketButtonHandler = {
     }
 };
 
+// ==================== COPY SELL DEPOSIT ADDRESS BUTTON ====================
+
+export const p2pCopySellAddressButtonHandler = {
+    name: 'p2p_copy_sell_address',
+    async execute(interaction, client, args) {
+        const networkKey = args[0] || 'TRC20';
+        const { getP2PPaymentConfig, resolveSellWalletDetails } = await import('../../../services/p2pService.js');
+        const paymentConfig = await getP2PPaymentConfig(interaction.guildId);
+        const { walletAddress, label } = resolveSellWalletDetails(networkKey, paymentConfig);
+
+        if (!walletAddress) {
+            return await interaction.reply({
+                content: `❌ Official deposit address for **${label}** is not configured yet. Please contact staff in this ticket.`,
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        // Send only the raw address so mobile users can long-press -> Copy Text without extra text
+        return await interaction.reply({
+            content: walletAddress,
+            flags: MessageFlags.Ephemeral
+        });
+    }
+};
+
 export default [
     buyPriceButtonHandler,
     sellPriceButtonHandler,
@@ -219,4 +244,5 @@ export default [
     wizardProceedButtonHandler,
     wizardCancelButtonHandler,
     p2pAutologTicketButtonHandler,
+    p2pCopySellAddressButtonHandler,
 ];

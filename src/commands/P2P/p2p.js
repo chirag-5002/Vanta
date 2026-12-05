@@ -27,6 +27,11 @@ export default {
                         )
                 )
                 .addStringOption(option =>
+                    option.setName('website_url')
+                        .setDescription('Website Payment Gateway URL for Buy USDT (<= 300 USDT)')
+                        .setRequired(false)
+                )
+                .addStringOption(option =>
                     option.setName('upi_id')
                         .setDescription('UPI ID for Buy USDT payments (e.g. name@upi)')
                         .setRequired(false)
@@ -461,6 +466,7 @@ async function handlePaymentConfig(interaction) {
         defaultCdmName = 'Amit Ashok Salian';
     }
 
+    const websiteUrl = interaction.options.getString('website_url');
     const upiId = interaction.options.getString('upi_id') ?? defaultUpiId;
     const upiQrUrl = interaction.options.getString('upi_qr_url');
     const impsAccount = interaction.options.getString('imps_account') ?? defaultImpsAccount;
@@ -474,7 +480,15 @@ async function handlePaymentConfig(interaction) {
     const erc20Wallet = interaction.options.getString('erc20_wallet');
     const bep20Wallet = interaction.options.getString('bep20_wallet') ?? defaultBep20Wallet;
 
+    if (websiteUrl !== null && !/^https?:\/\/\S+/i.test(websiteUrl.trim())) {
+        return await replyUserError(interaction, {
+            type: ErrorTypes.VALIDATION,
+            message: 'Please provide a valid `website_url` starting with `http://` or `https://`.'
+        });
+    }
+
     const updateObj = {};
+    if (websiteUrl !== null) updateObj.websiteUrl = websiteUrl.trim();
     if (upiId !== null) updateObj.upiId = upiId;
     if (upiQrUrl !== null) updateObj.upiQrUrl = upiQrUrl;
     if (impsAccount !== null) updateObj.impsAccount = impsAccount;
@@ -498,7 +512,8 @@ async function handlePaymentConfig(interaction) {
                 infoEmbed(
                     'P2P Payment & Deposit Wallet Configuration',
                     `**Configured Automated Accounts:**\n` +
-                    `• **UPI ID:** \`${current.upiId || 'Not Configured'}\`\n` +
+                    `• **Payment Website URL (Buy <= 300):** ${current.websiteUrl || 'Not Configured'}\n` +
+                    `• **UPI ID (Sell Payout):** \`${current.upiId || 'Not Configured'}\`\n` +
                     (current.impsAccount ? `• **IMPS Bank Account:** \`${current.impsAccount}\` (IFSC: \`${current.impsIfsc}\` - \`${current.impsName}\`)\n` : '') +
                     (current.cdmAccount ? `• **CDM Account:** \`${current.cdmAccount}\` (${current.cdmBank || 'SBI'} - IFSC: \`${current.cdmIfsc || 'N/A'}\` - Name: \`${current.cdmName || 'N/A'}\`)\n` : '') +
                     `• **TRC20 Deposit Wallet:** \`${current.trc20Wallet || 'Not Configured'}\`\n` +
@@ -603,7 +618,7 @@ async function handleTicketPanel(interaction) {
                 `Welcome to **${interaction.guild.name}** P2P Exchange Portal!\n\n` +
                 `Need to **Buy** or **Sell** USDT securely?\n` +
                 `Click one of the buttons below to open a private 1-on-1 Middleman Trade Ticket with our verified support team!\n\n` +
-                `• **🟢 Buy USDT:** Open ticket to buy USDT via INR/UPI/Bank.\n` +
+                `• **🟢 Buy USDT:** Open ticket to buy USDT via Online Payment / CDM.\n` +
                 `• **🔴 Sell USDT:** Open ticket to sell USDT and receive instant payout.\n\n` +
                 `*🛡️ All transactions are 100% protected by ICN Auto-MM Security.*`
             )
@@ -972,7 +987,7 @@ async function handleDeal(interaction) {
     if (ticketDataBefore?.p2pTrade?.paymentMethod) {
         manualPaymentMethod = ticketDataBefore.p2pTrade.paymentMethod.toUpperCase();
     } else if (ticketDataBefore?.reason) {
-        const methodMatch = ticketDataBefore.reason.match(/via\s+(UPI|IMPS|CDM)/i);
+        const methodMatch = ticketDataBefore.reason.match(/via\s+(Online Payment|UPI|IMPS|CDM)/i);
         if (methodMatch) manualPaymentMethod = methodMatch[1].toUpperCase();
     }
 
