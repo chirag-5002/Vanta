@@ -206,6 +206,15 @@ export function isOnlinePaymentMethod(method) {
 }
 
 /**
+ * Checks whether a Buy USDT amount falls inside one of the 4 supported Online Payment variants.
+ */
+export function isOnlinePaymentEligible(amountVal) {
+    const num = typeof amountVal === 'number' ? amountVal : parseFloat(amountVal);
+    if (isNaN(num) || num <= 0 || num > ONLINE_PAYMENT_MAX_USDT) return false;
+    return Boolean(resolveWebsiteVariantInfo(num).matchedVariant);
+}
+
+/**
  * Maps a requested USDT amount (<= 300) to the corresponding website variant and PAYXX code.
  */
 export function resolveWebsiteVariantInfo(requestedUsdt) {

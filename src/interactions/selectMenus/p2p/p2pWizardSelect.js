@@ -1,6 +1,6 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, MessageFlags } from 'discord.js';
 import { logger } from '../../../utils/logger.js';
-import { getP2PPaymentConfig, ONLINE_PAYMENT_METHOD, ONLINE_PAYMENT_MAX_USDT } from '../../../services/p2pService.js';
+import { getP2PPaymentConfig, ONLINE_PAYMENT_METHOD, ONLINE_PAYMENT_MAX_USDT, isOnlinePaymentEligible } from '../../../services/p2pService.js';
 
 // Export memory store for transient select menu state
 export const wizardSelections = new Map();
@@ -14,21 +14,24 @@ export function buildWizardComponents(tradeType, kycType, selectedPayment = null
     let paymentOptions = [];
 
     if (isBuy) {
-        const isOver300 = (amountVal !== null && amountVal > ONLINE_PAYMENT_MAX_USDT);
+        const allowOnline = amountVal === null ? true : isOnlinePaymentEligible(amountVal);
 
-        if (isOver300) {
-            // Buy > 300 USDT (301+): ONLY CDM allowed
+        if (!allowOnline) {
+            // Outside the 4 Online Payment variants (e.g. 71-99, 151-159, or > 300): ONLY CDM allowed
+            const isOver300 = amountVal > ONLINE_PAYMENT_MAX_USDT;
             paymentOptions = [
                 {
                     label: 'CDM (Cash Deposit Machine)',
                     value: 'CDM',
                     emoji: '🏧',
-                    description: `Mandatory for transactions > ${ONLINE_PAYMENT_MAX_USDT} USDT`
+                    description: isOver300
+                        ? `Mandatory for transactions > ${ONLINE_PAYMENT_MAX_USDT} USDT`
+                        : 'Online Payment is only for 50-70, 100-150, 160-200, 201-300'
                 }
             ];
             selectedPayment = 'CDM';
         } else {
-            // 50 - 300 USDT: Both Online Payment (Website Gateway) and CDM are available
+            // Within one of the 4 Online Payment variants: Both Online Payment and CDM are available
             paymentOptions = [
                 {
                     label: 'Online Payment',
