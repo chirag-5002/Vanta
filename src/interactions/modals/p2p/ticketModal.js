@@ -1,7 +1,21 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, PermissionFlagsBits, MessageFlags, ChannelType } from 'discord.js';
 import { createTicket } from '../../../services/ticket.js';
 import { getFromDb, setInDb, getP2PUserStatsKey } from '../../../utils/database.js';
-import { getP2PConfig, getP2PPaymentConfig, isNightRestricted, isP2PStaffOrAdmin, ONLINE_PAYMENT_METHOD, ONLINE_PAYMENT_MAX_USDT, WEBSITE_PAYMENT_VARIANTS, isOnlinePaymentEligible, isOnlinePaymentMethod } from '../../../services/p2pService.js';
+import {
+    getP2PConfig,
+    getP2PPaymentConfig,
+    getUserDailyOnlineSpent,
+    getBuyPaymentMode,
+    BUY_PAYMENT_MODES,
+    isNightRestricted,
+    isP2PStaffOrAdmin,
+    ONLINE_PAYMENT_METHOD,
+    ONLINE_PAYMENT_MAX_USDT,
+    UPI_ONLINE_MAX_USDT,
+    WEBSITE_PAYMENT_VARIANTS,
+    isOnlinePaymentEligible,
+    isOnlinePaymentMethod
+} from '../../../services/p2pService.js';
 import { logger } from '../../../utils/logger.js';
 import { errorEmbed } from '../../../utils/embeds.js';
 import { wizardSelections, buildWizardComponents } from '../../selectMenus/p2p/p2pWizardSelect.js';
@@ -135,8 +149,45 @@ export const p2pAmountModalHandler = {
 
         const amount = amountVal.toString();
 
-        const onlineEligible = isBuy && isOnlinePaymentEligible(amountVal);
-        const autoMethod = isBuy && !onlineEligible ? 'CDM' : null;
+        const buyMode = getBuyPaymentMode(config);
+        let dailyOnlineSpent = 0;
+        let autoMethod = null;
+        let routingNotice = '';
+
+        if (isBuy) {
+            if (buyMode === BUY_PAYMENT_MODES.UPI) {
+                dailyOnlineSpent = await getUserDailyOnlineSpent(interaction.guildId, interaction.user.id);
+                const isOverLimit = amountVal > UPI_ONLINE_MAX_USDT || (dailyOnlineSpent + amountVal > UPI_ONLINE_MAX_USDT);
+                autoMethod = isOverLimit ? 'CDM' : null;
+
+                if (amountVal > UPI_ONLINE_MAX_USDT) {
+                    routingNotice = `\n\n🏦 **High-Value Order Routing (> ${UPI_ONLINE_MAX_USDT} USDT):**\n` +
+                        `> Orders above **${UPI_ONLINE_MAX_USDT} USDT** are exclusively processed via **Cash Deposit Machine (CDM)** for maximum bank security and zero freeze risk. Online methods (UPI/IMPS) are disabled.`;
+                } else if (dailyOnlineSpent + amountVal > UPI_ONLINE_MAX_USDT) {
+                    routingNotice = `\n\n🏦 **Daily Online Quota Reached:**\n` +
+                        `> You have used **${dailyOnlineSpent.toFixed(2)} / ${UPI_ONLINE_MAX_USDT} USDT** of your daily online quota.\n` +
+                        `> Adding **${amountVal} USDT** exceeds the daily cap of ${UPI_ONLINE_MAX_USDT} USDT. **Cash Deposit Machine (CDM)** is automatically selected.`;
+                } else {
+                    const remaining = UPI_ONLINE_MAX_USDT - dailyOnlineSpent;
+                    routingNotice = `\n\n💳 **Daily Online Quota:** **${remaining.toFixed(2)} USDT** remaining today for UPI/IMPS *(CDM also available)*.`;
+                }
+            } else {
+                const onlineEligible = isOnlinePaymentEligible(amountVal);
+                autoMethod = !onlineEligible ? 'CDM' : null;
+
+                if (amountVal > ONLINE_PAYMENT_MAX_USDT) {
+                    routingNotice = `\n\n🏦 **High-Value Order Routing (> ${ONLINE_PAYMENT_MAX_USDT} USDT):**\n` +
+                        `> Orders starting from **301 USDT** are exclusively processed via **Cash Deposit Machine (CDM)** for maximum bank security and zero freeze risk.`;
+                } else if (!onlineEligible) {
+                    const tiersList = WEBSITE_PAYMENT_VARIANTS.map(v => `\`${v.rangeText}\``).join(', ');
+                    routingNotice = `\n\n🏧 **CDM Only for ${amountVal} USDT:**\n` +
+                        `> **Online Payment** is available strictly for our 4 website tiers (${tiersList} USDT).\n` +
+                        `> Because **${amountVal} USDT** falls outside those tiers, only **Cash Deposit Machine (CDM)** is available (or restart and pick an amount within those 4 tiers for Online Payment).`;
+                } else {
+                    routingNotice = `\n\n💳 **Available Payment Methods:** **Online Payment** (Website Gateway • No daily limit) or **CDM (Cash Deposit Machine)**.`;
+                }
+            }
+        }
 
         // Store amount and routing in wizard selections
         const key = `${interaction.guildId}:${interaction.user.id}`;
@@ -145,24 +196,10 @@ export const p2pAmountModalHandler = {
             kycType,
             amount,
             amountVal,
-            dailyOnlineSpent: 0,
+            dailyOnlineSpent,
+            buyPaymentMode: buyMode,
             paymentMethod: autoMethod
         });
-
-        let routingNotice = '';
-        if (isBuy) {
-            if (amountVal > ONLINE_PAYMENT_MAX_USDT) {
-                routingNotice = `\n\n🏦 **High-Value Order Routing (> ${ONLINE_PAYMENT_MAX_USDT} USDT):**\n` +
-                    `> Orders starting from **301 USDT** are exclusively processed via **Cash Deposit Machine (CDM)** for maximum bank security and zero freeze risk.`;
-            } else if (!onlineEligible) {
-                const tiersList = WEBSITE_PAYMENT_VARIANTS.map(v => `\`${v.rangeText}\``).join(', ');
-                routingNotice = `\n\n🏧 **CDM Only for ${amountVal} USDT:**\n` +
-                    `> **Online Payment** is available strictly for our 4 website tiers (${tiersList} USDT).\n` +
-                    `> Because **${amountVal} USDT** falls outside those tiers, only **Cash Deposit Machine (CDM)** is available (or restart and pick an amount within those 4 tiers for Online Payment).`;
-            } else {
-                routingNotice = `\n\n💳 **Available Payment Methods:** **Online Payment** (Website Gateway • No daily limit) or **CDM (Cash Deposit Machine)**.`;
-            }
-        }
 
         // Build ephemeral message with dropdowns
         const embed = new EmbedBuilder()
@@ -181,7 +218,7 @@ export const p2pAmountModalHandler = {
 
         // Next + Cancel buttons and menus generated by builder helper
         const paymentConfig = await getP2PPaymentConfig(interaction.guildId);
-        const updatedComponents = buildWizardComponents(tradeType, kycType, autoMethod, null, paymentConfig, amountVal, 0);
+        const updatedComponents = buildWizardComponents(tradeType, kycType, autoMethod, null, paymentConfig, amountVal, dailyOnlineSpent, buyMode);
 
         await interaction.reply({
             embeds: [embed],
@@ -238,8 +275,10 @@ export const p2pDetailsModalHandler = {
 
             const minLimit = config?.minTradeAmount !== undefined ? config.minTradeAmount : 50;
 
+            const buyMode = selections.buyPaymentMode || getBuyPaymentMode(config);
             const amountDisplay = selections.amount || minLimit.toString();
-            const rawMethod = selections.paymentMethod || (isBuy ? ONLINE_PAYMENT_METHOD : 'UPI');
+            const defaultBuyMethod = buyMode === BUY_PAYMENT_MODES.UPI ? 'UPI' : ONLINE_PAYMENT_METHOD;
+            const rawMethod = selections.paymentMethod || (isBuy ? defaultBuyMethod : 'UPI');
             const paymentMethod = isOnlinePaymentMethod(rawMethod) ? ONLINE_PAYMENT_METHOD : rawMethod.toUpperCase();
             const networkRaw = selections.network || 'USDT_TRC20';
             const networkLabel = networkRaw.replace(/_/g, ' ').toUpperCase();
@@ -252,13 +291,42 @@ export const p2pDetailsModalHandler = {
             }
 
             const amountVal = parseFloat(amountDisplay) || 0;
-            if (isBuy && !isOnlinePaymentEligible(amountVal) && paymentMethod !== 'CDM') {
-                wizardSelections.delete(key);
-                const tiersList = WEBSITE_PAYMENT_VARIANTS.map(v => `\`${v.rangeText}\``).join(', ');
-                return await interaction.followUp({
-                    content: `❌ **CDM Required:** **Online Payment** is only available for ${tiersList} USDT. Purchases outside those tiers or above **${ONLINE_PAYMENT_MAX_USDT} USDT** must use **Cash Deposit Machine (CDM)**.\nPlease restart the trade and proceed with **CDM**.`,
-                    flags: MessageFlags.Ephemeral
-                });
+            if (isBuy) {
+                if (buyMode === BUY_PAYMENT_MODES.UPI) {
+                    if (isOnlinePaymentMethod(paymentMethod)) {
+                        wizardSelections.delete(key);
+                        return await interaction.followUp({
+                            content: '❌ **Buy Mode Changed:** Buy payments are currently set to **UPI + CDM**. Please restart the trade to select **UPI**, **IMPS**, or **CDM**.',
+                            flags: MessageFlags.Ephemeral
+                        });
+                    }
+                    if (paymentMethod === 'UPI' || paymentMethod === 'IMPS') {
+                        const dailyOnlineSpent = await getUserDailyOnlineSpent(interaction.guildId, interaction.user.id);
+                        if (amountVal > UPI_ONLINE_MAX_USDT || (dailyOnlineSpent + amountVal > UPI_ONLINE_MAX_USDT)) {
+                            wizardSelections.delete(key);
+                            return await interaction.followUp({
+                                content: `❌ **Daily Online Limit Exceeded:** Purchases over ${UPI_ONLINE_MAX_USDT} USDT or cumulative daily online purchases > ${UPI_ONLINE_MAX_USDT} USDT must use **Cash Deposit Machine (CDM)**. Your used quota today is \`${dailyOnlineSpent.toFixed(2)} / ${UPI_ONLINE_MAX_USDT} USDT\`.\nPlease restart the trade and select **CDM**.`,
+                                flags: MessageFlags.Ephemeral
+                            });
+                        }
+                    }
+                } else {
+                    if (paymentMethod === 'UPI' || paymentMethod === 'IMPS') {
+                        wizardSelections.delete(key);
+                        return await interaction.followUp({
+                            content: '❌ **Buy Mode Changed:** Buy payments are currently set to **Online Payment + CDM**. Please restart the trade to select **Online Payment** or **CDM**.',
+                            flags: MessageFlags.Ephemeral
+                        });
+                    }
+                    if (!isOnlinePaymentEligible(amountVal) && paymentMethod !== 'CDM') {
+                        wizardSelections.delete(key);
+                        const tiersList = WEBSITE_PAYMENT_VARIANTS.map(v => `\`${v.rangeText}\``).join(', ');
+                        return await interaction.followUp({
+                            content: `❌ **CDM Required:** **Online Payment** is only available for ${tiersList} USDT. Purchases outside those tiers or above **${ONLINE_PAYMENT_MAX_USDT} USDT** must use **Cash Deposit Machine (CDM)**.\nPlease restart the trade and proceed with **CDM**.`,
+                            flags: MessageFlags.Ephemeral
+                        });
+                    }
+                }
             }
 
             // Clean up wizard selections

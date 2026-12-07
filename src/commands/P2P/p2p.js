@@ -1,5 +1,26 @@
 import { SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import { getP2PConfig, saveP2PConfig, getP2PPaymentConfig, saveP2PPaymentConfig, logDeal, buildDealEmbed, buildDealComponents, getUserP2PStats, getGuildP2PStats, autoDetectDealFromChannel, buildPriceUpdateEmbed, buildPriceComponents, sendVouchMessagesAndScheduleClose, sendTransactionDetailsLog, sendTransactionCertificate, getCurrentNightSession } from '../../services/p2pService.js';
+import {
+    getP2PConfig,
+    saveP2PConfig,
+    getP2PPaymentConfig,
+    saveP2PPaymentConfig,
+    logDeal,
+    buildDealEmbed,
+    buildDealComponents,
+    getUserP2PStats,
+    getGuildP2PStats,
+    autoDetectDealFromChannel,
+    buildPriceUpdateEmbed,
+    buildPriceComponents,
+    sendVouchMessagesAndScheduleClose,
+    sendTransactionDetailsLog,
+    sendTransactionCertificate,
+    getCurrentNightSession,
+    getBuyPaymentMode,
+    BUY_PAYMENT_MODES,
+    UPI_ONLINE_MAX_USDT,
+    resetDailyOnlineSpent
+} from '../../services/p2pService.js';
 import { getTicketData, saveTicketData, deleteFromDb } from '../../utils/database.js';
 import { successEmbed, infoEmbed } from '../../utils/embeds.js';
 import { replyUserError, ErrorTypes } from '../../utils/errorHandler.js';
@@ -354,6 +375,21 @@ export default {
                         .setDescription('Set to True to enable transactions, False to disable.')
                         .setRequired(true)
                 )
+        )
+        // Subcommand: Switch Buy USDT workflow mode (Online Payment + CDM vs UPI + CDM)
+        .addSubcommand(subcommand =>
+            subcommand
+                .setName('buy-mode')
+                .setDescription('Switch Buy USDT payment mode between Online Payment + CDM and UPI + CDM.')
+                .addStringOption(option =>
+                    option.setName('mode')
+                        .setDescription('Select active Buy USDT mode (leave empty to view current mode)')
+                        .setRequired(false)
+                        .addChoices(
+                            { name: 'Online Payment + CDM (Website Gateway)', value: 'gateway' },
+                            { name: 'UPI + CDM (260 USDT/day limit)', value: 'upi' }
+                        )
+                )
         ),
 
     async execute(interaction, guildConfig, client) {
@@ -394,6 +430,10 @@ export default {
 
         if (subcommand === 'toggle') {
             return await handleToggle(interaction);
+        }
+
+        if (subcommand === 'buy-mode') {
+            return await handleBuyMode(interaction);
         }
 
         if (subcommand === 'setup') {
@@ -899,12 +939,18 @@ async function handleSetup(interaction) {
             statusStr = `${buyStatus} | ${sellStatus}`;
         }
 
+        const activeBuyMode = getBuyPaymentMode(currentConfig);
+        const buyModeStr = activeBuyMode === BUY_PAYMENT_MODES.UPI
+            ? `📱 UPI + CDM (${UPI_ONLINE_MAX_USDT} USDT/day limit)`
+            : '💳 Online Payment + CDM (Website Gateway)';
+
         return await InteractionHelper.safeEditReply(interaction, {
             embeds: [
                 infoEmbed(
                     'P2P System Configuration',
                     `**Current Settings:**\n` +
                     `• **Transactions Status:** ${statusStr}\n` +
+                    `• **Active Buy Mode:** ${buyModeStr}\n` +
                     `• **Deal Log Channel:** ${dealChanStr}\n` +
                     `• **Vouch Channel:** ${vouchChanStr}\n` +
                     `• **Certificate Channel:** ${certChanStr}\n` +
@@ -1189,6 +1235,7 @@ async function handleReset(interaction) {
     await deleteFromDb(dailyTicketsKey).catch(() => null);
     await deleteFromDb(timepassKey).catch(() => null);
     await deleteFromDb(banKey).catch(() => null);
+    await resetDailyOnlineSpent(interaction.guildId, targetUser.id).catch(() => null);
 
     return await InteractionHelper.safeEditReply(interaction, {
         embeds: [
@@ -1196,6 +1243,7 @@ async function handleReset(interaction) {
                 'P2P Limits Reset',
                 `Successfully cleared P2P limits and restrictions for ${targetUser}.\n\n` +
                 `• **Daily Tickets Count:** Reset to \`0\`\n` +
+                `• **Daily UPI/IMPS Quota:** Reset to \`0 / ${UPI_ONLINE_MAX_USDT} USDT\`\n` +
                 `• **Timepass Count:** Reset to \`0\`\n` +
                 `• **P2P Ban Status:** Lifted (if active)`
             )
@@ -1258,6 +1306,58 @@ async function handleToggle(interaction) {
                         : 'Users trying to open tickets for disabled categories will receive a notice that transactions are offline.'
                 }`
             )
+        ]
+    });
+}
+
+/**
+ * Switches Buy USDT workflow between Online Payment + CDM ('gateway') and UPI + CDM ('upi').
+ */
+async function handleBuyMode(interaction) {
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+        return await replyUserError(interaction, {
+            type: ErrorTypes.PERMISSION,
+            message: 'You need the `Manage Server` permission to change the P2P Buy payment mode.'
+        });
+    }
+
+    const mode = interaction.options.getString('mode');
+    const config = await getP2PConfig(interaction.guildId);
+
+    if (!mode) {
+        const currentMode = getBuyPaymentMode(config);
+        const modeLabel = currentMode === BUY_PAYMENT_MODES.UPI
+            ? `📱 **UPI + CDM** (\`${UPI_ONLINE_MAX_USDT} USDT/day\` per-user UPI/IMPS limit; CDM above ${UPI_ONLINE_MAX_USDT} USDT)`
+            : '💳 **Online Payment + CDM** (Website Gateway for `50-70`, `100-150`, `160-200`, `201-300` USDT; CDM for other amounts / `301+`)';
+
+        return await InteractionHelper.safeEditReply(interaction, {
+            embeds: [
+                infoEmbed(
+                    'Current P2P Buy Payment Mode',
+                    `**Active Mode:** ${modeLabel}\n\n` +
+                    `Use \`/p2p buy-mode mode:...\` to switch between **Online Payment + CDM** and **UPI + CDM**. Sell and CDM workflows remain unchanged.`
+                )
+            ]
+        });
+    }
+
+    config.buyPaymentMode = mode === BUY_PAYMENT_MODES.UPI ? BUY_PAYMENT_MODES.UPI : BUY_PAYMENT_MODES.GATEWAY;
+    await saveP2PConfig(interaction.guildId, config);
+
+    const isUpiMode = config.buyPaymentMode === BUY_PAYMENT_MODES.UPI;
+    const summaryText = isUpiMode
+        ? `Buy USDT mode switched to **📱 UPI + CDM**:\n\n` +
+          `• **Up to ${UPI_ONLINE_MAX_USDT} USDT/day:** Users can pay via **UPI** (and **IMPS** if configured) or **CDM**.\n` +
+          `• **Above ${UPI_ONLINE_MAX_USDT} USDT / Daily Quota Reached:** Automatically routed to **CDM** only.\n` +
+          `• **Sell & CDM:** Unchanged.`
+        : `Buy USDT mode switched to **💳 Online Payment + CDM**:\n\n` +
+          `• **Website Tiers (\`50-70\`, \`100-150\`, \`160-200\`, \`201-300\`):** Users can pay via **Online Payment** (no daily cap) or **CDM**.\n` +
+          `• **Outside Tiers / 301+ USDT:** Automatically routed to **CDM** only.\n` +
+          `• **Sell & CDM:** Unchanged.`;
+
+    return await InteractionHelper.safeEditReply(interaction, {
+        embeds: [
+            successEmbed('P2P Buy Mode Updated', summaryText)
         ]
     });
 }

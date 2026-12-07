@@ -1,6 +1,15 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, MessageFlags } from 'discord.js';
 import { logger } from '../../../utils/logger.js';
-import { getP2PPaymentConfig, ONLINE_PAYMENT_METHOD, ONLINE_PAYMENT_MAX_USDT, isOnlinePaymentEligible } from '../../../services/p2pService.js';
+import {
+    getP2PConfig,
+    getP2PPaymentConfig,
+    getBuyPaymentMode,
+    BUY_PAYMENT_MODES,
+    ONLINE_PAYMENT_METHOD,
+    ONLINE_PAYMENT_MAX_USDT,
+    UPI_ONLINE_MAX_USDT,
+    isOnlinePaymentEligible
+} from '../../../services/p2pService.js';
 
 // Export memory store for transient select menu state
 export const wizardSelections = new Map();
@@ -8,44 +17,98 @@ export const wizardSelections = new Map();
 /**
  * Builds the interaction components with correct defaults set based on user selections.
  */
-export function buildWizardComponents(tradeType, kycType, selectedPayment = null, selectedNetwork = null, config = null, amountVal = null, dailyOnlineSpent = 0) {
+export function buildWizardComponents(
+    tradeType,
+    kycType,
+    selectedPayment = null,
+    selectedNetwork = null,
+    config = null,
+    amountVal = null,
+    dailyOnlineSpent = 0,
+    buyPaymentMode = BUY_PAYMENT_MODES.GATEWAY
+) {
     const isBuy = tradeType === 'buy';
 
     let paymentOptions = [];
 
     if (isBuy) {
-        const allowOnline = amountVal === null ? true : isOnlinePaymentEligible(amountVal);
+        if (buyPaymentMode === BUY_PAYMENT_MODES.UPI) {
+            const isOver260 = (amountVal !== null && amountVal > UPI_ONLINE_MAX_USDT);
+            const wouldExceedDaily = (amountVal !== null && (dailyOnlineSpent + amountVal > UPI_ONLINE_MAX_USDT));
 
-        if (!allowOnline) {
-            // Outside the 4 Online Payment variants (e.g. 71-99, 151-159, or > 300): ONLY CDM allowed
-            const isOver300 = amountVal > ONLINE_PAYMENT_MAX_USDT;
-            paymentOptions = [
-                {
-                    label: 'CDM (Cash Deposit Machine)',
-                    value: 'CDM',
-                    emoji: '🏧',
-                    description: isOver300
-                        ? `Mandatory for transactions > ${ONLINE_PAYMENT_MAX_USDT} USDT`
-                        : 'Online Payment is only for 50-70, 100-150, 160-200, 201-300'
+            if (isOver260 || wouldExceedDaily) {
+                paymentOptions = [
+                    {
+                        label: 'CDM (Cash Deposit Machine)',
+                        value: 'CDM',
+                        emoji: '🏧',
+                        description: isOver260
+                            ? `Mandatory for transactions > ${UPI_ONLINE_MAX_USDT} USDT`
+                            : `Daily online limit (${UPI_ONLINE_MAX_USDT} USDT) reached`
+                    }
+                ];
+                selectedPayment = 'CDM';
+            } else {
+                const remainingDaily = Math.max(0, UPI_ONLINE_MAX_USDT - dailyOnlineSpent);
+                paymentOptions = [
+                    {
+                        label: 'UPI',
+                        value: 'UPI',
+                        emoji: '📱',
+                        description: `Daily Limit: ${remainingDaily.toFixed(0)} USDT remaining`
+                    },
+                ];
+
+                if (!config || config.impsAccount) {
+                    paymentOptions.push({
+                        label: 'IMPS',
+                        value: 'IMPS',
+                        emoji: '🏦',
+                        description: `Daily Limit: ${remainingDaily.toFixed(0)} USDT remaining`
+                    });
                 }
-            ];
-            selectedPayment = 'CDM';
-        } else {
-            // Within one of the 4 Online Payment variants: Both Online Payment and CDM are available
-            paymentOptions = [
-                {
-                    label: 'Online Payment',
-                    value: ONLINE_PAYMENT_METHOD,
-                    emoji: '💳',
-                    description: `Website payment gateway ($50 - $${ONLINE_PAYMENT_MAX_USDT}, no daily limit)`
-                },
-                {
+
+                paymentOptions.push({
                     label: 'CDM (Cash Deposit Machine)',
                     value: 'CDM',
                     emoji: '🏧',
                     description: 'Deposit cash via CDM machine (available for all amounts)'
-                }
-            ];
+                });
+            }
+        } else {
+            const allowOnline = amountVal === null ? true : isOnlinePaymentEligible(amountVal);
+
+            if (!allowOnline) {
+                // Outside the 4 Online Payment variants (e.g. 71-99, 151-159, or > 300): ONLY CDM allowed
+                const isOver300 = amountVal > ONLINE_PAYMENT_MAX_USDT;
+                paymentOptions = [
+                    {
+                        label: 'CDM (Cash Deposit Machine)',
+                        value: 'CDM',
+                        emoji: '🏧',
+                        description: isOver300
+                            ? `Mandatory for transactions > ${ONLINE_PAYMENT_MAX_USDT} USDT`
+                            : 'Online Payment is only for 50-70, 100-150, 160-200, 201-300'
+                    }
+                ];
+                selectedPayment = 'CDM';
+            } else {
+                // Within one of the 4 Online Payment variants: Both Online Payment and CDM are available
+                paymentOptions = [
+                    {
+                        label: 'Online Payment',
+                        value: ONLINE_PAYMENT_METHOD,
+                        emoji: '💳',
+                        description: `Website payment gateway ($50 - $${ONLINE_PAYMENT_MAX_USDT}, no daily limit)`
+                    },
+                    {
+                        label: 'CDM (Cash Deposit Machine)',
+                        value: 'CDM',
+                        emoji: '🏧',
+                        description: 'Deposit cash via CDM machine (available for all amounts)'
+                    }
+                ];
+            }
         }
     } else {
         // Sell USDT: User chooses payout method
@@ -106,6 +169,24 @@ export function buildWizardComponents(tradeType, kycType, selectedPayment = null
     ];
 }
 
+async function rebuildWizardComponents(interaction, tradeType, kycType, existing) {
+    const [paymentConfig, p2pConfig] = await Promise.all([
+        getP2PPaymentConfig(interaction.guildId),
+        existing.buyPaymentMode ? Promise.resolve(null) : getP2PConfig(interaction.guildId),
+    ]);
+    const buyPaymentMode = existing.buyPaymentMode || getBuyPaymentMode(p2pConfig);
+    return buildWizardComponents(
+        tradeType,
+        kycType,
+        existing.paymentMethod,
+        existing.network,
+        paymentConfig,
+        existing.amountVal,
+        existing.dailyOnlineSpent || 0,
+        buyPaymentMode
+    );
+}
+
 export const selectPaymentHandler = {
     name: 'p2p_select_payment',
     async execute(interaction, client, args) {
@@ -134,16 +215,7 @@ export const selectPaymentHandler = {
         }
 
         // Rebuild components to show default selection in select menu
-        const config = await getP2PPaymentConfig(interaction.guildId);
-        const updatedComponents = buildWizardComponents(
-            tradeType,
-            kycType,
-            existing.paymentMethod,
-            existing.network,
-            config,
-            existing.amountVal,
-            existing.dailyOnlineSpent || 0
-        );
+        const updatedComponents = await rebuildWizardComponents(interaction, tradeType, kycType, existing);
 
         await interaction.update({
             content: status,
@@ -186,16 +258,7 @@ export const selectNetworkHandler = {
         }
 
         // Rebuild components to show default selection in select menu
-        const config = await getP2PPaymentConfig(interaction.guildId);
-        const updatedComponents = buildWizardComponents(
-            tradeType,
-            kycType,
-            existing.paymentMethod,
-            existing.network,
-            config,
-            existing.amountVal,
-            existing.dailyOnlineSpent || 0
-        );
+        const updatedComponents = await rebuildWizardComponents(interaction, tradeType, kycType, existing);
 
         await interaction.update({
             content: status,

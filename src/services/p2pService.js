@@ -17,6 +17,7 @@ export const DEFAULT_P2P_CONFIG = {
     sellDisabled: false,
     manualNightOverride: false,
     nightSessionOverride: null,
+    buyPaymentMode: 'gateway', // 'gateway' (Online Payment + CDM) | 'upi' (UPI/IMPS 260/day + CDM)
 };
 
 export const DEFAULT_PAYMENT_CONFIG = {
@@ -189,6 +190,21 @@ function formatTxHash(txHash) {
 
 export const ONLINE_PAYMENT_METHOD = 'Online Payment';
 export const ONLINE_PAYMENT_MAX_USDT = 300;
+export const UPI_ONLINE_MAX_USDT = 260;
+
+export const BUY_PAYMENT_MODES = {
+    GATEWAY: 'gateway',
+    UPI: 'upi',
+};
+
+/**
+ * Resolves the active Buy USDT payment mode ('gateway' or 'upi').
+ */
+export function getBuyPaymentMode(config) {
+    return config?.buyPaymentMode === BUY_PAYMENT_MODES.UPI
+        ? BUY_PAYMENT_MODES.UPI
+        : BUY_PAYMENT_MODES.GATEWAY;
+}
 
 export const WEBSITE_PAYMENT_VARIANTS = [
     { number: 1, label: 'Variant 1 (50-70)', rangeText: '50-70', min: 50, max: 70, base: 50 },
@@ -1247,6 +1263,25 @@ export async function logDeal(guildId, dealData, botId = null) {
 
     await updateUserStats(guildId, dealData.buyerId, record, botId);
     await updateUserStats(guildId, dealData.sellerId, record, botId);
+
+    // Track daily online spent (UPI/IMPS limit: 260 USDT) only for completed Buy deals paid via UPI or IMPS
+    const paymentMethodUpper = (dealData.paymentMethod || '').trim().toUpperCase();
+    const isUpiOrImps = paymentMethodUpper === 'UPI' || paymentMethodUpper === 'IMPS';
+    const isBuyDeal = dealData.isBuy === true ||
+        (dealData.dealInfo && dealData.dealInfo.toLowerCase().includes('buy')) ||
+        (dealData.buyerId && dealData.buyerId !== 'server' && dealData.buyerId !== botId && (dealData.sellerId === botId || dealData.sellerId === 'server'));
+
+    if (record.status === 'Completed' && isBuyDeal && isUpiOrImps) {
+        const buyerId = dealData.buyerId;
+        if (buyerId && buyerId !== 'server' && buyerId !== botId) {
+            try {
+                await addDailyOnlineSpent(guildId, buyerId, dealData.usdtAmount);
+                logger.info(`[Daily UPI Quota] Added ${dealData.usdtAmount} USDT to daily UPI/IMPS spent for buyer ${buyerId}.`);
+            } catch (err) {
+                logger.error('[Daily UPI Quota] Failed to update daily UPI/IMPS spent in logDeal:', err);
+            }
+        }
+    }
 
     return record;
 }
