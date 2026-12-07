@@ -7,7 +7,7 @@ import { logEvent, EVENT_TYPES } from '../services/loggingService.js';
 import { getServerCounters, updateCounter } from '../services/serverstatsService.js';
 import { setBirthday as dbSetBirthday } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
-// import { checkAndAnnounceMilestone } from '../services/milestoneService.js';
+import { checkAndAnnounceMilestone } from '../services/milestoneService.js';
 
 export default {
   name: Events.GuildMemberAdd,
@@ -16,6 +16,14 @@ export default {
   async execute(member) {
     try {
         const { guild, user } = member;
+        const joinMemberCount = guild.memberCount;
+
+        // Check and announce server milestones immediately using exact join-time count
+        try {
+            await checkAndAnnounceMilestone(member, joinMemberCount);
+        } catch (error) {
+            logger.error('Error checking milestones on member join:', error);
+        }
         
         const config = await getGuildConfig(member.client, guild.id);
         
@@ -152,13 +160,6 @@ export default {
         } catch (error) {
             logger.debug('Error restoring birthday on member join:', error);
         }
-
-        // Check and announce server milestones (Disabled)
-        // try {
-        //     await checkAndAnnounceMilestone(member);
-        // } catch (error) {
-        //     logger.error('Error checking milestones on member join:', error);
-        // }
         
     } catch (error) {
         logger.error('Error in guildMemberAdd event:', error);

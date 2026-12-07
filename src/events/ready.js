@@ -96,6 +96,19 @@ export default {
         logger.warn("Failed to pre-register welcome fonts on startup:", err);
       }
 
+      // Verify milestone channel detection & bot send permissions at startup
+      try {
+        const { ensureMilestoneChannelPermissions } = await import("../services/milestoneService.js");
+        for (const guild of client.guilds.cache.values()) {
+          const res = await ensureMilestoneChannelPermissions(guild, client).catch(() => null);
+          if (res?.found) {
+            startupLog(`Milestone channel ready in ${guild.name}: #${res.channel.name} (send=${res.ready}, @everyone=${res.canMentionEveryone})`);
+          }
+        }
+      } catch (err) {
+        logger.debug("Milestone startup permission check skipped:", err.message);
+      }
+
       // Auto-cleanup idle KYC tickets (older than 24h with no uploads)
       const { cleanupIdleKycTickets } = await import("../services/kycService.js");
       await cleanupIdleKycTickets(client).catch(() => null);

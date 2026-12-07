@@ -1,9 +1,13 @@
-import { EmbedBuilder, ChannelType } from 'discord.js';
+import { EmbedBuilder, AttachmentBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
+import { existsSync } from 'fs';
+import { join } from 'path';
 import { logger } from '../utils/logger.js';
 import { getColor } from '../config/bot.js';
 import { unwrapReplitData } from '../utils/database.js';
 import { logEvent, EVENT_TYPES } from './loggingService.js';
 import { generateMilestoneCard } from '../utils/milestoneCard.js';
+
+const activeMilestoneLocks = new Set();
 
 // Configuration keys
 export const getMilestoneChannelKey = (guildId) => `guild:${guildId}:milestone:channelId`;
@@ -45,12 +49,15 @@ export function getNextMilestone(currentMilestone) {
  * Checks the database configuration first, then falls back to auto-detecting by name.
  */
 export async function getMilestoneChannel(guild, client) {
+  const isTextChannel = (c) => c && (c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement);
+
   if (client && client.db) {
     try {
       const channelId = unwrapReplitData(await client.db.get(getMilestoneChannelKey(guild.id)));
       if (channelId) {
-        const configuredChannel = guild.channels.cache.get(channelId);
-        if (configuredChannel && configuredChannel.type === ChannelType.GuildText) {
+        const configuredChannel = guild.channels.cache.get(channelId) ||
+          await guild.channels.fetch(channelId).catch(() => null);
+        if (isTextChannel(configuredChannel)) {
           return configuredChannel;
         }
       }
@@ -59,79 +66,98 @@ export async function getMilestoneChannel(guild, client) {
     }
   }
 
-  // Fallback: auto-detect channel by name
+  // Fallback: auto-detect channel by name (prioritize exact "milestone" match first)
   const guildChannels = await guild.channels.fetch().catch(() => null) || guild.channels.cache;
-  const autoChannel = guildChannels.find(c =>
-    c && c.type === ChannelType.GuildText &&
-    (c.name.toLowerCase() === 'milestone' || c.name.toLowerCase() === 'milestones' || c.name.toLowerCase().includes('milestone'))
-  );
+  const textChannels = Array.from(guildChannels.values()).filter(isTextChannel);
 
-  return autoChannel || null;
+  const exactMatch = textChannels.find(c => c.name.toLowerCase() === 'milestone');
+  if (exactMatch) return exactMatch;
+
+  const pluralMatch = textChannels.find(c => c.name.toLowerCase() === 'milestones');
+  if (pluralMatch) return pluralMatch;
+
+  const normalizedMatch = textChannels.find(c => {
+    const clean = c.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return clean === 'milestone' || clean === 'milestones';
+  });
+  if (normalizedMatch) return normalizedMatch;
+
+  const partialMatch = textChannels.find(c => c.name.toLowerCase().includes('milestone'));
+  return partialMatch || null;
 }
 
 /**
  * Triggered on member join. Checks if a milestone is reached and announces it.
  */
-export async function checkAndAnnounceMilestone(member) {
+export async function checkAndAnnounceMilestone(member, observedMemberCount = null) {
   const { guild, client } = member;
-  if (!client.db) return;
+  if (!client?.db || !guild) return;
+
+  const memberCount = typeof observedMemberCount === 'number' ? observedMemberCount : guild.memberCount;
+  if (memberCount < 500) {
+    // Ensure DB is initialized below 500 so 500th join is always recognized cleanly
+    const reachedKey = getReachedMilestonesKey(guild.id);
+    const existing = unwrapReplitData(await client.db.get(reachedKey).catch(() => null));
+    if (existing === null || existing === undefined) {
+      await client.db.set(reachedKey, []).catch(() => null);
+    }
+    return;
+  }
+
+  const lockKey = `${guild.id}:${memberCount}`;
+  if (activeMilestoneLocks.has(lockKey)) return;
+  activeMilestoneLocks.add(lockKey);
 
   try {
-    const memberCount = guild.memberCount;
     const reachedKey = getReachedMilestonesKey(guild.id);
     let reachedMilestones = unwrapReplitData(await client.db.get(reachedKey));
 
-    // 1. Database Pre-initialization:
-    // If the database has never tracked milestones for this guild, mark all current eligible milestones
-    // as completed so we don't trigger them late.
+    // If DB was never initialized and guild is already strictly ABOVE 500, mark completed silently so we don't trigger late.
+    // If guild hit exactly 500, proceed so the 500 milestone announces on time.
     if (reachedMilestones === null || reachedMilestones === undefined) {
-      const eligibleMilestones = getMilestonesUpTo(memberCount);
-      reachedMilestones = eligibleMilestones.map(m => ({
-        milestone: m,
-        userId: 'N/A',
-        userTag: 'System/Initialization',
-        userAvatar: null,
-        reachedAt: new Date().toISOString()
-      }));
-      await client.db.set(reachedKey, reachedMilestones);
-      logger.info(`Initialized milestone tracking for guild ${guild.name} (${guild.id}). Marked ${eligibleMilestones.length} milestones as completed.`);
-      return;
+      if (memberCount > 500) {
+        const eligibleMilestones = getMilestonesUpTo(memberCount);
+        const initialRecords = eligibleMilestones.map(m => ({
+          milestone: m,
+          userId: 'N/A',
+          userTag: 'System/Initialization',
+          userAvatar: null,
+          reachedAt: new Date().toISOString()
+        }));
+        await client.db.set(reachedKey, initialRecords);
+        logger.info(`Initialized milestone tracking for guild ${guild.name} (${guild.id}). Marked ${eligibleMilestones.length} milestones as completed.`);
+        return;
+      }
+      reachedMilestones = [];
     }
 
     const reachedNumbers = reachedMilestones.map(m => typeof m === 'object' ? m.milestone : m);
 
     // Find all milestones <= current count
     const eligibleMilestones = getMilestonesUpTo(memberCount);
-    
+
     // Find unannounced ones
     const unannounced = eligibleMilestones.filter(m => !reachedNumbers.includes(m));
-
     if (unannounced.length === 0) {
-      return; // No new milestone reached
+      return;
     }
 
     // Select the largest new milestone to announce
     const newMilestone = Math.max(...unannounced);
     const nextMilestone = getNextMilestone(newMilestone);
 
-    // 2. Strict Range Check:
-    // Only send the celebration announcement message if the current member count is very close to the milestone
-    // (e.g. within milestone and milestone + 2). This prevents late triggers or wrong tagging.
-    const isWithinRange = (memberCount >= newMilestone && memberCount <= newMilestone + 2);
+    // Strict exact-count check: trigger ONLY when total member count equals the milestone (not before, not late)
+    const isExactMatch = memberCount === newMilestone;
 
-    // Prepare metadata object
     const newRecord = {
       milestone: newMilestone,
-      userId: isWithinRange ? member.user.id : 'N/A',
-      userTag: isWithinRange ? member.user.tag : 'System/Skipped',
-      userAvatar: isWithinRange ? member.user.displayAvatarURL({ extension: 'png', size: 128 }) : null,
+      userId: isExactMatch ? member.user.id : 'N/A',
+      userTag: isExactMatch ? member.user.tag : 'System/Skipped',
+      userAvatar: isExactMatch ? member.user.displayAvatarURL({ extension: 'png', size: 128 }) : null,
       reachedAt: new Date().toISOString()
     };
 
-    // Update DB: mark this milestone and all smaller ones as reached
-    const updatedReached = [...reachedMilestones];
-    updatedReached.push(newRecord);
-    
+    const updatedReached = [...reachedMilestones, newRecord];
     for (const m of eligibleMilestones) {
       if (m < newMilestone && !reachedNumbers.includes(m)) {
         updatedReached.push({
@@ -144,20 +170,25 @@ export async function checkAndAnnounceMilestone(member) {
       }
     }
 
-    await client.db.set(reachedKey, updatedReached);
+    if (isExactMatch) {
+      const announced = await announceMilestoneCelebration(guild, client, newMilestone, memberCount, member, nextMilestone);
+      if (!announced) {
+        logger.warn(`Milestone ${newMilestone} announcement could not be sent in guild ${guild.name} (${guild.id}); leaving unrecorded.`);
+        return;
+      }
 
-    if (isWithinRange) {
-      // Assign the "Milestone Legend" role to the triggering member
-      await assignMilestoneLegendRole(guild, member);
-
-      // Announce the milestone celebration with the glowing canvas image!
-      await announceMilestoneCelebration(guild, client, newMilestone, memberCount, member, nextMilestone);
+      await client.db.set(reachedKey, updatedReached);
+      if (newMilestone !== 500) {
+        await assignMilestoneLegendRole(guild, member);
+      }
     } else {
-      logger.info(`Milestone ${newMilestone} marked completed silently for guild ${guild.name} (Count: ${memberCount} is out of trigger range).`);
+      await client.db.set(reachedKey, updatedReached);
+      logger.info(`Milestone ${newMilestone} marked completed silently for guild ${guild.name} (Count: ${memberCount} !== ${newMilestone}).`);
     }
-
   } catch (error) {
     logger.error('Error in checkAndAnnounceMilestone:', error);
+  } finally {
+    activeMilestoneLocks.delete(lockKey);
   }
 }
 
@@ -200,47 +231,116 @@ function getOrdinalSuffix(num) {
   return "th";
 }
 
+const REQUIRED_MILESTONE_PERMS = [
+  PermissionFlagsBits.ViewChannel,
+  PermissionFlagsBits.SendMessages,
+  PermissionFlagsBits.AttachFiles,
+  PermissionFlagsBits.MentionEveryone
+];
+
 /**
- * Prepares and sends the celebration embed.
+ * Checks bot permissions in the milestone channel and automatically adds
+ * a bot-only channel overwrite if any required permission is missing (when permitted by Discord).
+ */
+export async function ensureMilestoneChannelPermissions(guild, client, knownChannel = null) {
+  try {
+    const channel = knownChannel || await getMilestoneChannel(guild, client);
+    if (!channel) {
+      return { found: false, ready: false, channel: null };
+    }
+
+    const me = guild.members?.me || (client?.user?.id ? await guild.members.fetch(client.user.id).catch(() => null) : null);
+    if (!me) {
+      return { found: true, ready: false, channel };
+    }
+
+    let perms = channel.permissionsFor?.(me);
+    const hasAll = perms?.has?.(REQUIRED_MILESTONE_PERMS);
+
+    if (!hasAll && channel.permissionOverwrites?.edit) {
+      await channel.permissionOverwrites.edit(me, {
+        ViewChannel: true,
+        SendMessages: true,
+        AttachFiles: true,
+        MentionEveryone: true
+      }).catch((err) => {
+        logger.debug(`Could not auto-update overwrites in #${channel.name} (${channel.id}): ${err.message}`);
+      });
+      perms = channel.permissionsFor?.(me);
+    }
+
+    const canSend = Boolean(perms?.has?.([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles]));
+    const canMentionEveryone = Boolean(perms?.has?.(PermissionFlagsBits.MentionEveryone));
+
+    return { found: true, ready: canSend, canMentionEveryone, channel };
+  } catch (err) {
+    logger.debug(`Error checking milestone channel permissions in guild ${guild?.id}: ${err.message}`);
+    return { found: false, ready: false, channel: knownChannel };
+  }
+}
+
+/**
+ * Prepares and sends the celebration announcement.
  */
 export async function announceMilestoneCelebration(guild, client, milestone, memberCount, member, nextMilestone) {
   const channel = await getMilestoneChannel(guild, client);
   if (!channel) {
-    logger.debug(`No milestone channel configured or found in guild ${guild.name} (${guild.id}).`);
+    logger.warn(`No milestone channel configured or found in guild ${guild.name} (${guild.id}).`);
     return false;
   }
 
-  // Defer generation of the card
+  const permCheck = await ensureMilestoneChannelPermissions(guild, client, channel);
+  if (permCheck.found && !permCheck.ready) {
+    logger.warn(`Bot appears to lack ViewChannel/SendMessages/AttachFiles in #${channel.name} (${channel.id}); still attempting send.`);
+  }
+
   try {
-    const avatarUrl = member ? member.user.displayAvatarURL({ extension: 'png', size: 256 }) : null;
-    const username = member ? member.user.username : 'Special Guest';
-    const guildIconUrl = guild.iconURL({ extension: 'png', size: 256 });
+    let celebrationMsg;
 
-    // Generate custom canvas card
-    const attachment = await generateMilestoneCard(
-      avatarUrl,
-      username,
-      guild.name,
-      guildIconUrl,
-      milestone
-    );
+    if (milestone === 500) {
+      const customImagePath = join(process.cwd(), 'src/assets/milestone_500.jpg');
+      if (!existsSync(customImagePath)) {
+        logger.error(`Custom 500 milestone image missing at ${customImagePath}`);
+        return false;
+      }
 
-    const suffix = getOrdinalSuffix(milestone);
-    const celebrationEmbed = new EmbedBuilder()
-      .setColor(getColor('success', '#F1C40F')) // Gold / Success color
-      .setTitle('🌟 SERVER MILESTONE ACHIEVED! 🌟')
-      .setDescription(
-        `## We have officially reached **${milestone.toLocaleString()}** members! 🚀\n\n` +
-        `A huge thank you to our **${milestone.toLocaleString()}${suffix}** member, ${member ? member.toString() : 'someone special'}! 💖\n\n` +
-        `We are incredibly grateful for each and every one of you who makes this server such a wonderful place. Our community is growing stronger, more active, and more amazing every single day! Let's keep this momentum going! ✨\n\n` +
-        `🏆 **Next Target:** \`${nextMilestone.toLocaleString()}\` members! Can we hit it? Let's go! 🔥`
-      )
-      .setImage(`attachment://milestone-${milestone}.png`)
-      .setTimestamp()
-      .setFooter({ text: `${guild.name} • Journey to ${nextMilestone.toLocaleString()}`, iconURL: guildIconUrl });
+      const attachment = new AttachmentBuilder(customImagePath, { name: 'milestone-500.jpg' });
+      celebrationMsg = await channel.send({
+        content: '@everyone',
+        files: [attachment],
+        allowedMentions: { parse: ['everyone'] }
+      });
+    } else {
+      const avatarUrl = member ? member.user.displayAvatarURL({ extension: 'png', size: 256 }) : null;
+      const username = member ? member.user.username : 'Special Guest';
+      const guildIconUrl = guild.iconURL({ extension: 'png', size: 256 });
 
-    const celebrationMsg = await channel.send({ embeds: [celebrationEmbed], files: [attachment] });
-    
+      // Generate custom canvas card
+      const attachment = await generateMilestoneCard(
+        avatarUrl,
+        username,
+        guild.name,
+        guildIconUrl,
+        milestone
+      );
+
+      const suffix = getOrdinalSuffix(milestone);
+      const celebrationEmbed = new EmbedBuilder()
+        .setColor(getColor('success', '#F1C40F')) // Gold / Success color
+        .setTitle('🌟 SERVER MILESTONE ACHIEVED! 🌟')
+        .setDescription(
+          `## We have officially reached **${milestone.toLocaleString()}** members! 🚀\n\n` +
+          `A huge thank you to our **${milestone.toLocaleString()}${suffix}** member, ${member ? member.toString() : 'someone special'}! 💖\n\n` +
+          `We are incredibly grateful for each and every one of you who makes this server such a wonderful place. Our community is growing stronger, more active, and more amazing every single day! Let's keep this momentum going! ✨\n\n` +
+          `🏆 **Next Target:** \`${nextMilestone.toLocaleString()}\` members! Can we hit it? Let's go! 🔥`
+        )
+        .setImage(`attachment://milestone-${milestone}.png`)
+        .setTimestamp()
+        .setFooter({ text: `${guild.name} • Journey to ${nextMilestone.toLocaleString()}`, iconURL: guildIconUrl });
+
+      celebrationMsg = await channel.send({ embeds: [celebrationEmbed], files: [attachment] });
+    }
+
     // Attempt to pin the celebration message for extra premium feel
     await celebrationMsg.pin().catch(() => null);
 
