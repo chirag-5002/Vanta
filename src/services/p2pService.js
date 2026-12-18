@@ -96,12 +96,12 @@ function sanitizePaymentConfig(config) {
     } else if (!config.upiId || OLD_DEMO_UPIS.has(config.upiId)) {
         config.upiId = DEFAULT_PAYMENT_CONFIG.upiId;
     }
-    if (OLD_DEMO_IMPS.has(config.impsAccount) || config.impsName === 'Nehul Gupta' || config.impsAccount === '45396667547' || config.impsIfsc === 'SBIN0001679') {
+    if (OLD_DEMO_IMPS.has(config.impsAccount) || config.impsAccount === '45396667547' || config.impsIfsc === 'SBIN0001679') {
         config.impsAccount = DEFAULT_PAYMENT_CONFIG.impsAccount;
         config.impsIfsc = DEFAULT_PAYMENT_CONFIG.impsIfsc;
         config.impsName = DEFAULT_PAYMENT_CONFIG.impsName;
     }
-    if (OLD_DEMO_CDM.has(config.cdmAccount) || config.cdmName === 'Nehul Gupta' || config.cdmAccount === '45396667547' || config.cdmIfsc === 'SBIN0001679') {
+    if (OLD_DEMO_CDM.has(config.cdmAccount) || config.cdmAccount === '45396667547' || config.cdmIfsc === 'SBIN0001679') {
         config.cdmAccount = DEFAULT_PAYMENT_CONFIG.cdmAccount;
         config.cdmAccountNum = DEFAULT_PAYMENT_CONFIG.cdmAccountNum;
         config.cdmBank = DEFAULT_PAYMENT_CONFIG.cdmBank;
@@ -138,8 +138,6 @@ export async function getP2PPaymentConfig(guildId) {
         OLD_DEMO_CDM.has(data.cdmAccount) ||
         data.impsAccount === '45396667547' ||
         data.cdmAccount === '45396667547' ||
-        data.impsName === 'Nehul Gupta' ||
-        data.cdmName === 'Nehul Gupta' ||
         data.cdmIfsc === 'SBIN0001679' ||
         data.impsIfsc === 'SBIN0001679'
     )) {

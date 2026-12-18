@@ -494,16 +494,16 @@ async function handlePaymentConfig(interaction) {
         defaultCdmIfsc = 'SBIN0002271';
         defaultCdmName = 'Amit Ashok Salian';
     } else if (profile === 'nehul') {
-        defaultUpiId = '';
+        defaultUpiId = 'icn2026@ybl';
         defaultTrc20Wallet = 'TNQvuEjN3ubPq7EQ7tLmrraa7PAq9Uy5Nq';
         defaultBep20Wallet = '0x67DF4D95E8d640D530e3399E580A194E7d7C6901';
-        defaultImpsAccount = '45729299372';
-        defaultImpsIfsc = 'SBIN0002271';
-        defaultImpsName = 'Amit Ashok Salian';
-        defaultCdmAccount = '45729299372';
-        defaultCdmBank = 'SBI';
-        defaultCdmIfsc = 'SBIN0002271';
-        defaultCdmName = 'Amit Ashok Salian';
+        defaultImpsAccount = '21250100045036';
+        defaultImpsIfsc = 'BARB0UTTAMX';
+        defaultImpsName = 'Nehul Gupta';
+        defaultCdmAccount = '21250100045036';
+        defaultCdmBank = 'Bank of Baroda (BOB)';
+        defaultCdmIfsc = 'BARB0UTTAMX';
+        defaultCdmName = 'Nehul Gupta';
     }
 
     const websiteUrl = interaction.options.getString('website_url');

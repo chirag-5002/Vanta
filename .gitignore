@@ -143,6 +143,7 @@ dist
 
 # Database backup artifacts
 backups/
+exports/
 *.dump
 
 # Separate Chat Assistant Bot
