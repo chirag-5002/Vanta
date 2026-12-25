@@ -14,7 +14,8 @@ import {
     UPI_ONLINE_MAX_USDT,
     WEBSITE_PAYMENT_VARIANTS,
     isOnlinePaymentEligible,
-    isOnlinePaymentMethod
+    isOnlinePaymentMethod,
+    calculateBuyFees
 } from '../../../services/p2pService.js';
 import { logger } from '../../../utils/logger.js';
 import { errorEmbed } from '../../../utils/embeds.js';
@@ -403,42 +404,21 @@ export const p2pDetailsModalHandler = {
             let sellTotalInrPayout = 0;
 
             if (isBuy) {
-                const isTrc = networkRaw.toUpperCase().includes('TRC');
-                const trcNetworkFee = isTrc ? 2 : 0;
                 const totalInr = amountVal * buyPrice;
                 buyTotalInr = totalInr;
-                let baseFee = 0;
-                let feePercentage = '';
-                if (isKyc) {
-                    if (amountVal < 500) {
-                        baseFee = 2;
-                        feePercentage = '$2';
-                    } else {
-                        baseFee = amountVal * 0.005;
-                        feePercentage = '0.5%';
-                    }
-                } else {
-                    if (amountVal <= 100) {
-                        baseFee = 2;
-                        feePercentage = '$2';
-                    } else if (amountVal <= 500) {
-                        baseFee = 3;
-                        feePercentage = '$3';
-                    } else if (amountVal <= 1200) {
-                        baseFee = 5;
-                        feePercentage = '$5';
-                    } else {
-                        baseFee = amountVal * 0.005;
-                        feePercentage = '0.5%';
-                    }
-                }
-                const totalFee = baseFee + trcNetworkFee;
-                const receiveUsdt = Math.max(0, amountVal - totalFee);
+                const { isTrc, receiveUsdt, feeBreakdownText } = calculateBuyFees({
+                    amountUsd: amountVal,
+                    isKyc,
+                    network: networkRaw,
+                });
                 buyReceiveUsdt = receiveUsdt;
 
-                const feeBreakdownText = isTrc 
-                    ? `\`${feePercentage}\` base fee + \`$2\` TRC fee` 
-                    : `\`${feePercentage}\` fee`;
+                const receiveDisplay = isTrc
+                    ? `\`${receiveUsdt.toFixed(2)} USDT\` *(minus live TRC20 gas — Admin will share exact gas charge in ticket)*`
+                    : `\`${receiveUsdt.toFixed(2)} USDT\``;
+                const trcBoldWarning = isTrc
+                    ? `\n\n⚠️ **TRC20 ALWAYS COSTS EXTRA DUE TO HIGHER GAS FEES — USE BEP20 FOR ZERO GAS, OR BE READY TO BEAR LIVE TRC20 GAS FEES.**`
+                    : '';
 
                 cardDescription = [
                     `Welcome <@${interaction.user.id}>! A verified Middleman / Support staff will assist your trade shortly.\n`,
@@ -448,12 +428,12 @@ export const p2pDetailsModalHandler = {
                     `> **2. Current Buy Rate:** \`₹${buyPrice.toFixed(2)} INR\``,
                     `> **3. Total INR to Pay:** \`₹${totalInr.toFixed(2)} INR\``,
                     `> **4. Verification:** \`${verificationTag}\` (${feeBreakdownText})`,
-                    `> **5. Net USDT You Receive:** \`${receiveUsdt.toFixed(2)} USDT\``,
+                    `> **5. Net USDT You Receive:** ${receiveDisplay}`,
                     `> **6. Payment Method:** \`${paymentMethod}\``,
                     `> **7. Crypto Network:** \`${networkLabel}\``,
                     `> **8. Your Receiving Wallet Address:** \`${addressDisplay}\``,
                     `> **Security:** \`Auto-MM Protected Trade\``
-                ].join('\n');
+                ].join('\n') + trcBoldWarning;
             } else {
                 const netUsdtForPayout = amountVal;
                 let totalInrPayout = netUsdtForPayout * sellPrice;

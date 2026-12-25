@@ -599,7 +599,7 @@ export async function claimTicket(channel, claimer) {
         let paymentEmbed;
         const dispatchComponents = [];
         if (isBuy) {
-          paymentEmbed = buildBuyPaymentEmbed(paymentMethod, paymentConfig, buyTotalInr, buyReceiveUsdt, amountVal);
+          paymentEmbed = buildBuyPaymentEmbed(paymentMethod, paymentConfig, buyTotalInr, buyReceiveUsdt, amountVal, networkLabel);
           ticketData.p2pStep = 'waiting_payment_proof';
           if (isOnlinePaymentMethod(paymentMethod)) {
             const siteUrl = paymentConfig.websiteUrl || DEFAULT_PAYMENT_CONFIG.websiteUrl;

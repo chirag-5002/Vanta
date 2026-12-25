@@ -19,7 +19,8 @@ import {
     getBuyPaymentMode,
     BUY_PAYMENT_MODES,
     UPI_ONLINE_MAX_USDT,
-    resetDailyOnlineSpent
+    resetDailyOnlineSpent,
+    buildBuyPanelDescription
 } from '../../services/p2pService.js';
 import { getTicketData, saveTicketData, deleteFromDb } from '../../utils/database.js';
 import { successEmbed, infoEmbed } from '../../utils/embeds.js';
@@ -233,6 +234,15 @@ export default {
                     option.setName('deal_info')
                         .setDescription('Deal description (e.g., "3x mbk wallet", "USDT to INR")')
                         .setRequired(false)
+                )
+                .addStringOption(option =>
+                    option.setName('network')
+                        .setDescription('USDT Network (BEP20 or TRC20)')
+                        .setRequired(false)
+                        .addChoices(
+                            { name: 'BEP20 (BSC)', value: 'BEP20' },
+                            { name: 'TRC20 (TRON)', value: 'TRC20' }
+                        )
                 )
                 .addStringOption(option =>
                     option.setName('status')
@@ -601,20 +611,7 @@ async function handleTicketPanel(interaction) {
     if (isBuyChannel) {
         panelEmbed = new EmbedBuilder()
             .setTitle(customTitle === '🛒 USDT P2P Trade Portal' ? '🟢 Buy USDT - P2P Portal' : customTitle)
-            .setDescription(
-                `Welcome to **${interaction.guild.name}** USDT Buying Portal!\n\n` +
-                `Select an option below to open an instant 1-on-1 Middleman Buy Ticket:\n\n` +
-                `• **🟢 Buy with KYC:**\n` +
-                `  - **$50 - $499:** **$2** flat fee (BEP20) | **$4** flat fee (TRC20)\n` +
-                `  - **$500 - $10000:** **0.5%** fee (+ **$2** for TRC20)\n` +
-                `• **🟢 Buy without KYC:**\n` +
-                `  - **$50 - $100:** **$2** flat fee (BEP20) | **$4** flat fee (TRC20)\n` +
-                `  - **$101 - $500:** **$3** flat fee (BEP20) | **$5** flat fee (TRC20)\n` +
-                `  - **$501 - $1200:** **$5** flat fee (BEP20) | **$7** flat fee (TRC20)\n` +
-                `  - **$1200 - $10000:** **0.5%** fee (+ **$2** for TRC20)\n\n` +
-                `🌐 *Note: TRC20 transfers incur an additional **$2** network fee.*\n` +
-                `*🛡️ All trades are 100% protected by ICN Auto-MM Security.*`
-            )
+            .setDescription(buildBuyPanelDescription(interaction.guild.name))
             .setColor('#2ECC71')
             .setFooter({ text: `${interaction.guild.name} • Official P2P Buy Portal` });
 
@@ -841,6 +838,7 @@ async function handleAutoLog(interaction) {
         txHash: detected.txHash,
         dealInfo: detected.dealInfo,
         paymentMethod: detected.paymentMethod,
+        network: detected.network,
         isBuy: !detected.isSell,
         status: 'Completed',
         loggedBy: interaction.user.id
@@ -873,9 +871,12 @@ async function handleAutoLog(interaction) {
     // Post to transactions-certificate if it exists
     await sendTransactionCertificate(interaction.guild, dealRecord).catch(() => null);
 
+    const componentsRow = buildDealComponents(config.vouchChannelId, dealRecord.dealId, interaction.guild);
+
     if (targetChannel && targetChannel.id !== interaction.channel?.id) {
         const sentMsg = await targetChannel.send({
-            embeds: [dealEmbed]
+            embeds: [dealEmbed],
+            components: [componentsRow]
         });
         dealRecord.messageId = sentMsg.id;
         dealRecord.channelId = targetChannel.id;
@@ -889,7 +890,6 @@ async function handleAutoLog(interaction) {
             ]
         });
     } else {
-        const componentsRow = buildDealComponents(config.vouchChannelId, dealRecord.dealId);
         return await InteractionHelper.safeEditReply(interaction, {
             embeds: [dealEmbed],
             components: [componentsRow]
@@ -1011,6 +1011,7 @@ async function handleDeal(interaction) {
     const usdAmount = interaction.options.getNumber('usd_amount') || usdtAmount;
     const txHash = interaction.options.getString('tx_hash');
     const dealInfo = interaction.options.getString('deal_info');
+    const explicitNetwork = interaction.options.getString('network');
     const status = interaction.options.getString('status') || 'Completed';
     const channelOverride = interaction.options.getChannel('channel');
 
@@ -1029,12 +1030,16 @@ async function handleDeal(interaction) {
     const sellerName = sellerMember?.displayName || seller.displayName || seller.username;
 
     let manualPaymentMethod = null;
+    let manualNetwork = explicitNetwork || null;
     const ticketDataBefore = await getTicketData(interaction.guildId, interaction.channel.id).catch(() => null);
     if (ticketDataBefore?.p2pTrade?.paymentMethod) {
         manualPaymentMethod = ticketDataBefore.p2pTrade.paymentMethod.toUpperCase();
     } else if (ticketDataBefore?.reason) {
         const methodMatch = ticketDataBefore.reason.match(/via\s+(Online Payment|UPI|IMPS|CDM)/i);
         if (methodMatch) manualPaymentMethod = methodMatch[1].toUpperCase();
+    }
+    if (!manualNetwork) {
+        manualNetwork = ticketDataBefore?.p2pTrade?.networkLabel || ticketDataBefore?.reason || null;
     }
 
     const dealRecord = await logDeal(interaction.guildId, {
@@ -1047,6 +1052,7 @@ async function handleDeal(interaction) {
         txHash,
         dealInfo,
         paymentMethod: manualPaymentMethod,
+        network: manualNetwork,
         status,
         loggedBy: interaction.user.id
     });
@@ -1078,11 +1084,14 @@ async function handleDeal(interaction) {
         await sendVouchMessagesAndScheduleClose(interaction.channel, dealRecord).catch(() => null);
     }
 
+    const manualPublicComponents = buildDealComponents(config.vouchChannelId, dealRecord.dealId, interaction.guild);
+
     if (targetChannel.id !== interaction.channel?.id) {
         let sentMsg;
         try {
             sentMsg = await targetChannel.send({
-                embeds: [dealEmbed]
+                embeds: [dealEmbed],
+                components: [manualPublicComponents]
             });
             dealRecord.messageId = sentMsg.id;
             dealRecord.channelId = targetChannel.id;
@@ -1128,10 +1137,9 @@ async function handleDeal(interaction) {
             ]
         });
     } else {
-        const componentsRow = buildDealComponents(config.vouchChannelId, dealRecord.dealId);
         return await InteractionHelper.safeEditReply(interaction, {
             embeds: [dealEmbed],
-            components: [componentsRow]
+            components: [manualPublicComponents]
         });
     }
 }

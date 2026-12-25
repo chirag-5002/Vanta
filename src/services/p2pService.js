@@ -274,16 +274,107 @@ export function resolveWebsiteVariantInfo(requestedUsdt) {
 }
 
 /**
+ * Calculates platform fee and pre-gas receive USDT using the ICN Buy fee structure.
+ * TRC20 live network gas is determined dynamically by staff inside the ticket.
+ */
+export function calculateBuyFees({ amountUsd, isKyc, network = '' }) {
+    const amt = Number(amountUsd) || 0;
+    const isTrc = /trc/i.test(String(network || ''));
+
+    let baseFee = 0;
+    let feeLabel = '';
+    if (isKyc) {
+        if (amt <= 500) {
+            baseFee = 2;
+            feeLabel = '$2';
+        } else if (amt <= 1200) {
+            baseFee = 2.5;
+            feeLabel = '$2.50';
+        } else {
+            baseFee = amt * 0.005;
+            feeLabel = '0.5%';
+        }
+    } else {
+        if (amt <= 500) {
+            baseFee = 2;
+            feeLabel = '$2';
+        } else if (amt <= 1200) {
+            baseFee = 3.5;
+            feeLabel = '$3.50';
+        } else {
+            baseFee = amt * 0.005;
+            feeLabel = '0.5%';
+        }
+    }
+
+    const receiveUsdt = Math.max(0, amt - baseFee);
+    const feeBreakdownText = isTrc
+        ? `\`${feeLabel}\` base fee + **Live TRC20 Gas** (Admin will confirm gas inside ticket)`
+        : `\`${feeLabel}\` flat fee (BEP20 — $0 gas)`;
+
+    return {
+        baseFee,
+        feeLabel,
+        isTrc,
+        hasLiveGas: isTrc,
+        receiveUsdt,
+        feeBreakdownText,
+    };
+}
+
+/**
+ * Shared description for the #looking-to-buy portal embed (used on startup & /p2p setup-panel).
+ * Matches #looking-to-sell styling while expanding embed width cleanly with aligned fee tables.
+ */
+export function buildBuyPanelDescription(guildName) {
+    const header = 'AMOUNT           │ BEP20 ($0 GAS) │ TRC20 (+ GAS)';
+    const divider = '─────────────────┼────────────────┼──────────────';
+
+    return (
+        `Welcome to **${guildName}** USDT Buying Portal!\n\n` +
+        `Select an option below to open an instant 1-on-1 Middleman Buy Ticket:\n\n` +
+        `• **🟢 Buy with KYC:**\n` +
+        `\`\`\`text\n` +
+        `${header}\n` +
+        `${divider}\n` +
+        `$50 – $500       │ $2.00 Flat     │ $2.00 + Gas\n` +
+        `${divider}\n` +
+        `$501 – $1,200    │ $2.50 Flat     │ $2.50 + Gas\n` +
+        `${divider}\n` +
+        `$1,201 – $10,000 │ 0.5% Fee       │ 0.5% + Gas\n` +
+        `\`\`\`\n` +
+        `• **🟢 Buy without KYC:**\n` +
+        `\`\`\`text\n` +
+        `${header}\n` +
+        `${divider}\n` +
+        `$50 – $500       │ $2.00 Flat     │ $2.00 + Gas\n` +
+        `${divider}\n` +
+        `$501 – $1,200    │ $3.50 Flat     │ $3.50 + Gas\n` +
+        `${divider}\n` +
+        `$1,201 – $10,000 │ 0.5% Fee       │ 0.5% + Gas\n` +
+        `\`\`\`\n` +
+        `> ⚠️ **IMPORTANT — TRC20 GAS FEE NOTICE:**\n` +
+        `> **TRC20 ALWAYS COSTS EXTRA DUE TO HIGHER NETWORK GAS FEES — CHOOSE BEP20 FOR ZERO EXTRA GAS, OR BE READY TO BEAR LIVE TRC20 GAS FEES (CONFIRMED BY ADMIN IN TICKET).**\n\n` +
+        `*🛡️ All trades are 100% protected by ICN Auto-MM Security.*`
+    );
+}
+
+/**
  * Builds payment instruction embed for BUY tickets based on payment method selected.
  */
-export function buildBuyPaymentEmbed(paymentMethod, config = DEFAULT_PAYMENT_CONFIG, totalInr = null, receiveUsdt = null, requestedUsdt = null) {
+export function buildBuyPaymentEmbed(paymentMethod, config = DEFAULT_PAYMENT_CONFIG, totalInr = null, receiveUsdt = null, requestedUsdt = null, networkLabel = '') {
     const method = (paymentMethod || '').trim().toUpperCase();
     const embed = new EmbedBuilder().setColor('#2ECC71');
 
     const numTotalInr = typeof totalInr === 'number' ? totalInr : parseFloat(totalInr);
     const numReceiveUsdt = typeof receiveUsdt === 'number' ? receiveUsdt : parseFloat(receiveUsdt);
+    const isTrc = /trc/i.test(String(networkLabel || ''));
     const amountLine = (!isNaN(numTotalInr) && numTotalInr > 0) ? `💵 **Amount to Pay:** \`₹${numTotalInr.toFixed(2)} INR\`\n` : '';
-    const receiveLine = (!isNaN(numReceiveUsdt) && numReceiveUsdt > 0) ? `🪙 **Net USDT You Receive:** \`${numReceiveUsdt.toFixed(2)} USDT\`\n\n` : (amountLine ? '\n' : '');
+    const receiveLine = (!isNaN(numReceiveUsdt) && numReceiveUsdt > 0)
+        ? (isTrc
+            ? `🪙 **Net USDT You Receive:** \`${numReceiveUsdt.toFixed(2)} USDT\` *(minus live TRC20 gas — Admin will confirm exact gas in ticket)*\n\n`
+            : `🪙 **Net USDT You Receive:** \`${numReceiveUsdt.toFixed(2)} USDT\`\n\n`)
+        : (amountLine ? '\n' : '');
     const headerLine = amountLine + receiveLine;
 
     if (isOnlinePaymentMethod(method)) {
@@ -575,7 +666,16 @@ export async function autoDeployP2PPanels(guild) {
 
         if (buyChannel) {
             const msgs = await buyChannel.messages.fetch({ limit: 10 }).catch(() => null);
-            const botHasNewPanel = msgs && msgs.some(m => m.author.id === guild.client.user.id && m.components.some(row => row.components.some(b => b.customId === 'p2p_trade_buy_kyc')) && m.embeds.some(e => e.description?.includes('TRC20') && e.description?.includes('BEP20')));
+            const botHasNewPanel = msgs && msgs.some(m =>
+                m.author.id === guild.client.user.id &&
+                m.components.some(row => row.components.some(b => b.customId === 'p2p_trade_buy_kyc')) &&
+                m.embeds.some(e =>
+                    e.description?.includes('$2.50 Flat') &&
+                    e.description?.includes('$3.50 Flat') &&
+                    e.description?.includes('BEP20 ($0 GAS)') &&
+                    e.description?.includes('BEAR LIVE TRC20 GAS FEES')
+                )
+            );
             
             if (!botHasNewPanel) {
                 if (msgs) {
@@ -587,20 +687,7 @@ export async function autoDeployP2PPanels(guild) {
 
                 const buyEmbed = new EmbedBuilder()
                     .setTitle('🟢 Buy USDT - P2P Portal')
-                    .setDescription(
-                        `Welcome to **${guild.name}** USDT Buying Portal!\n\n` +
-                        `Select an option below to open an instant 1-on-1 Middleman Buy Ticket:\n\n` +
-                        `• **🟢 Buy with KYC:**\n` +
-                        `  - **$50 - $499:** **$2** flat fee (BEP20) | **$4** flat fee (TRC20)\n` +
-                        `  - **$500 - $10000:** **0.5%** fee (+ **$2** for TRC20)\n` +
-                        `• **🟢 Buy without KYC:**\n` +
-                        `  - **$50 - $100:** **$2** flat fee (BEP20) | **$4** flat fee (TRC20)\n` +
-                        `  - **$101 - $500:** **$3** flat fee (BEP20) | **$5** flat fee (TRC20)\n` +
-                        `  - **$501 - $1200:** **$5** flat fee (BEP20) | **$7** flat fee (TRC20)\n` +
-                        `  - **$1200 - $10000:** **0.5%** fee (+ **$2** for TRC20)\n\n` +
-                        `🌐 *Note: TRC20 transfers incur an additional **$2** network fee.*\n` +
-                        `🛡️ *All trades are 100% protected by ICN Auto-MM Security.*`
-                    )
+                    .setDescription(buildBuyPanelDescription(guild.name))
                     .setColor('#2ECC71')
                     .setFooter({ text: `${guild.name} • Official P2P Buy Portal` });
 
@@ -701,8 +788,17 @@ export async function autoDeployP2PPanels(guild) {
     }
 }
 
+export function normalizeDealNetwork(raw = '') {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    if (/bep20|bep-20|\bbep\b|bscscan|bsc/i.test(text)) return 'BEP20';
+    if (/trc20|trc-20|\btrc\b|tronscan|tron/i.test(text)) return 'TRC20';
+    if (/erc20|erc-20|\berc\b|etherscan/i.test(text)) return 'ERC20';
+    return null;
+}
+
 /**
- * Automatically scans a ticket channel to detect Buyer, Seller, Amount, Tx Hash, and Deal Info.
+ * Automatically scans a ticket channel to detect Buyer, Seller, Amount, Tx Hash, Network, and Deal Info.
  */
 export async function autoDetectDealFromChannel(channel, guildId) {
     let buyerId = null;
@@ -712,6 +808,7 @@ export async function autoDetectDealFromChannel(channel, guildId) {
     let isSell = false;
     let userCreatorId = null;
     let paymentMethod = null;
+    let network = null;
 
     try {
         const ticketData = await getTicketData(guildId, channel.id).catch(() => null);
@@ -732,6 +829,8 @@ export async function autoDetectDealFromChannel(channel, guildId) {
                 const methodMatch = reason.match(/via\s+(Online Payment|UPI|IMPS|CDM)/i);
                 if (methodMatch) paymentMethod = methodMatch[1].toUpperCase();
             }
+
+            network = normalizeDealNetwork(ticketData.p2pTrade?.networkLabel) || normalizeDealNetwork(reason);
         } else {
             const channelName = channel.name?.toLowerCase() || '';
             isSell = channelName.includes('sell');
@@ -762,6 +861,11 @@ export async function autoDetectDealFromChannel(channel, guildId) {
             const altAmountRegex = /(amount|total|price|paid|sent)[:\s]*\$?(\d+(\.\d+)?)/i;
 
             for (const msg of msgArray) {
+                const embedText = msg.embeds?.map(e => `${e.title || ''} ${e.description || ''}`).join(' ') || '';
+                if (!network) {
+                    network = normalizeDealNetwork(`${msg.content || ''} ${embedText}`);
+                }
+
                 if (msg.author.bot) continue;
 
                 const text = msg.content || '';
@@ -788,6 +892,10 @@ export async function autoDetectDealFromChannel(channel, guildId) {
         logger.error('Error auto-detecting deal info from channel:', { error: err.message, channelId: channel.id });
     }
 
+    if (!network && txHash) {
+        network = normalizeDealNetwork(txHash);
+    }
+
     const botId = channel.client.user.id;
     buyerId = isSell ? botId : userCreatorId;
     sellerId = isSell ? userCreatorId : botId;
@@ -803,6 +911,7 @@ export async function autoDetectDealFromChannel(channel, guildId) {
         txHash: txHash || null,
         dealInfo: isSell ? 'SELL USDT DEAL' : 'BUY USDT DEAL',
         paymentMethod: paymentMethod || (isSell ? 'UPI' : ONLINE_PAYMENT_METHOD),
+        network,
         isSell
     };
 }
@@ -893,15 +1002,18 @@ export async function autoDetectAndPublishDeal(channel, guildId, executorId = nu
         txHash: detected.txHash,
         dealInfo: detected.dealInfo,
         paymentMethod: detected.paymentMethod,
+        network: detected.network,
         isBuy: !detected.isSell,
         status: 'Completed',
         loggedBy: executorId || (buyerId === botId ? sellerId : buyerId)
     }, botId);
 
     const dealEmbed = buildDealEmbed(dealRecord, config, null, channel.guild);
+    const publicComponents = buildDealComponents(config.vouchChannelId, dealRecord.dealId, channel.guild);
 
     const sentMsg = await targetChannel.send({
-        embeds: [dealEmbed]
+        embeds: [dealEmbed],
+        components: [publicComponents]
     });
 
     dealRecord.messageId = sentMsg.id;
@@ -1025,72 +1137,52 @@ export async function sendVouchMessagesAndScheduleClose(channel, dealRecord) {
     }, 30 * 60 * 1000);
 }
 
+function resolveHumanTraderId(deal, botId) {
+    if (deal.buyerId && deal.buyerId !== 'server' && deal.buyerId !== botId) return deal.buyerId;
+    if (deal.sellerId && deal.sellerId !== 'server' && deal.sellerId !== botId) return deal.sellerId;
+    return null;
+}
+
 /**
- * Builds the P2P Deal Log Embed matching reference design.
+ * Builds the Admin (#transaction-details) or Public (#completed-transactions) Deal Embed.
+ * Only applies to newly posted transactions going forward.
  */
 export function buildDealEmbed(deal, config = DEFAULT_P2P_CONFIG, formattedDate = null, guild = null, revealUsers = false) {
-    const title = config.titleText || 'Successful Transaction';
-    const embedColor = config.embedColor || '#FFC107';
-
     const numUsdt = parseFloat(deal.usdtAmount) || 0;
     const usdVal = deal.usdAmount ? formatCurrency(deal.usdAmount, '$', 'USD') : formatCurrency(numUsdt, '$', 'USD');
     const usdtVal = `${numUsdt} USDT`;
 
-    const txFormatted = formatTxHash(deal.txHash);
     const dealInfoText = deal.dealInfo || 'P2P USDT Transfer';
     const statusText = deal.status || 'Completed';
-
+    const networkBadge = deal.network || normalizeDealNetwork(deal.txHash) || null;
     const botId = guild?.client?.user?.id;
 
     let buyerTag = '';
     let sellerTag = '';
     if (guild) {
-        // Try to get from members cache first, then client users cache
         const buyerMember = guild.members.cache.get(deal.buyerId);
-        if (buyerMember) {
-            buyerTag = ` (${buyerMember.displayName})`;
-        } else {
-            const buyerUser = guild.client?.users?.cache?.get(deal.buyerId);
-            if (buyerUser) {
-                buyerTag = ` (${buyerUser.displayName || buyerUser.username})`;
-            } else if (deal.buyerName) {
-                buyerTag = ` (${deal.buyerName})`;
-            }
-        }
-        
+        const buyerUser = guild.client?.users?.cache?.get(deal.buyerId);
+        const resolvedBuyerName = buyerMember?.displayName || buyerUser?.displayName || buyerUser?.username || deal.buyerName;
+        if (resolvedBuyerName) buyerTag = ` (${resolvedBuyerName})`;
+
         const sellerMember = guild.members.cache.get(deal.sellerId);
-        if (sellerMember) {
-            sellerTag = ` (${sellerMember.displayName})`;
-        } else {
-            const sellerUser = guild.client?.users?.cache?.get(deal.sellerId);
-            if (sellerUser) {
-                sellerTag = ` (${sellerUser.displayName || sellerUser.username})`;
-            } else if (deal.sellerName) {
-                sellerTag = ` (${deal.sellerName})`;
-            }
-        }
+        const sellerUser = guild.client?.users?.cache?.get(deal.sellerId);
+        const resolvedSellerName = sellerMember?.displayName || sellerUser?.displayName || sellerUser?.username || deal.sellerName;
+        if (resolvedSellerName) sellerTag = ` (${resolvedSellerName})`;
     } else {
         if (deal.buyerName) buyerTag = ` (${deal.buyerName})`;
         if (deal.sellerName) sellerTag = ` (${deal.sellerName})`;
     }
 
-    // Show bot as mention (e.g. @USDT MarketPlace) and human trader as raw ID in code block or mention
     const botLabel = '@USDT MarketPlace';
-    const buyerMention = (deal.buyerId === 'server' || deal.buyerId === botId) 
-        ? botLabel 
+    const buyerDisplay = (deal.buyerId === 'server' || deal.buyerId === botId)
+        ? botLabel
         : (revealUsers ? `<@${deal.buyerId}>${buyerTag}` : `\`${deal.buyerId}\``);
-    const sellerMention = (deal.sellerId === 'server' || deal.sellerId === botId) 
-        ? botLabel 
+    const sellerDisplay = (deal.sellerId === 'server' || deal.sellerId === botId)
+        ? botLabel
         : (revealUsers ? `<@${deal.sellerId}>${sellerTag}` : `\`${deal.sellerId}\``);
 
-    const description = [
-        `> **Between:** ${buyerMention} and ${sellerMention}`,
-        `> **Amount:** ≈ ${usdVal} / ${usdtVal}`,
-        `> **Deal Info:** ${dealInfoText}`,
-        `> **Status:** \`${statusText}\``
-    ].join('\n');
-
-    const now = new Date();
+    const now = deal.timestamp ? new Date(deal.timestamp) : new Date();
     const timestampText = now.toLocaleString('en-US', {
         timeZone: 'Asia/Kolkata',
         day: '2-digit',
@@ -1101,36 +1193,115 @@ export function buildDealEmbed(deal, config = DEFAULT_P2P_CONFIG, formattedDate 
         hour12: true
     });
 
-    // Resolve footer text from config, ensure "Vanta" is replaced with "ICN"
+    if (revealUsers) {
+        const methodText = deal.paymentMethod || 'P2P Deal';
+        const staffDisplay = deal.loggedBy ? `<@${deal.loggedBy}>` : 'Auto-MM';
+        const usdtWithNetwork = networkBadge ? `**${usdtVal}** \`${networkBadge}\`` : `**${usdtVal}**`;
+        const footerNetwork = networkBadge ? ` • ${networkBadge} Network` : '';
+
+        return new EmbedBuilder()
+            .setAuthor({ name: `ICN ADMIN AUDIT LEDGER • ${deal.dealId || 'SETTLEMENT'}` })
+            .setTitle(`Settlement Record • ${dealInfoText}`)
+            .setDescription('> *Internal escrow settlement log with full trader & network audit.*')
+            .addFields(
+                { name: 'Parties', value: `${buyerDisplay} → ${sellerDisplay}`, inline: true },
+                { name: 'Amount & Network', value: `≈ ${usdVal} / ${usdtWithNetwork}`, inline: true },
+                { name: 'Method & Staff', value: `\`${methodText}\` · ${staffDisplay}`, inline: true }
+            )
+            .setColor('#F59E0B')
+            .setFooter({ text: `ICN Transaction Audit Ledger${footerNetwork} | ${timestampText}` });
+    }
+
     let footerBase = config.footerText || 'ICN Verified Successful Deal';
     footerBase = footerBase.replace(/Vanta/ig, 'ICN');
 
-    const finalFooterText = `${footerBase} | ${timestampText}`;
-
-    const embed = new EmbedBuilder()
-        .setTitle(title)
-        .setDescription(description)
-        .setColor(embedColor)
-        .setFooter({ text: finalFooterText });
-
-    return embed;
+    return new EmbedBuilder()
+        .setAuthor({ name: 'INNER CIRCLE NETWORK • VERIFIED DEAL' })
+        .setTitle(`${config.titleText || 'Successful Transaction'} • ${dealInfoText}`)
+        .setDescription('> *Protected inside private ICN escrow ticket — verified and settled safely.*')
+        .addFields(
+            { name: 'Trader ID', value: `${buyerDisplay} and ${sellerDisplay}`, inline: true },
+            { name: 'Settled Volume', value: `≈ ${usdVal} / **${usdtVal}**`, inline: true },
+            { name: 'Deal & Status', value: `${dealInfoText}\nStatus: \`${statusText}\``, inline: true }
+        )
+        .setColor('#10B981')
+        .setFooter({ text: `${footerBase} | ${timestampText}` });
 }
 
 /**
- * Builds the button components for the deal announcement.
+ * Interactive button row for public #completed-transactions embeds.
  */
-export function buildDealComponents(vouchChannelId, dealId) {
+export function buildDealComponents(vouchChannelId, dealId, guild = null) {
     const row = new ActionRowBuilder();
 
-    const targetVouchLabel = vouchChannelId ? `Done reading? Check out #${vouchChannelId}` : 'Done reading? Check out #gws-vouches';
-    
-    row.addComponents(
-        new ButtonBuilder()
-            .setCustomId(`p2p_goto_vouch:${vouchChannelId || 'default'}`)
-            .setLabel(targetVouchLabel)
-            .setStyle(ButtonStyle.Secondary)
-            .setEmoji('📌')
-    );
+    if (dealId) {
+        row.addComponents(
+            new ButtonBuilder()
+                .setCustomId(`p2p_deal_verify:${dealId}`)
+                .setLabel('Verify Deal Proof')
+                .setStyle(ButtonStyle.Secondary)
+                .setEmoji('🛡️')
+        );
+    }
+
+    let targetVouchId = vouchChannelId;
+    if (!targetVouchId && guild?.channels?.cache) {
+        const ch = guild.channels.cache.find(c =>
+            c && c.isTextBased() && (
+                c.name.toLowerCase().includes('feedback-comment') ||
+                c.name.toLowerCase().includes('gws-vouches') ||
+                c.name.toLowerCase().includes('vouch')
+            )
+        );
+        if (ch) targetVouchId = ch.id;
+    }
+
+    if (guild?.id && targetVouchId) {
+        row.addComponents(
+            new ButtonBuilder()
+                .setLabel('Check Vouches')
+                .setStyle(ButtonStyle.Link)
+                .setURL(`https://discord.com/channels/${guild.id}/${targetVouchId}`)
+                .setEmoji('📌')
+        );
+    } else {
+        row.addComponents(
+            new ButtonBuilder()
+                .setCustomId(`p2p_goto_vouch:${targetVouchId || 'default'}`)
+                .setLabel('Check Vouches')
+                .setStyle(ButtonStyle.Secondary)
+                .setEmoji('📌')
+        );
+    }
+
+    return row;
+}
+
+/**
+ * Interactive button row for admin-only #transaction-details embeds.
+ */
+export function buildTransactionDetailsComponents(deal, botId = null) {
+    const row = new ActionRowBuilder();
+    if (deal?.dealId) {
+        row.addComponents(
+            new ButtonBuilder()
+                .setCustomId(`p2p_deal_audit:${deal.dealId}`)
+                .setLabel('Full Audit & Tx Info')
+                .setStyle(ButtonStyle.Primary)
+                .setEmoji('🔍')
+        );
+    }
+
+    const traderId = deal ? resolveHumanTraderId(deal, botId) : null;
+    if (traderId) {
+        row.addComponents(
+            new ButtonBuilder()
+                .setCustomId(`p2p_deal_copy_id:${traderId}`)
+                .setLabel('Copy Trader ID')
+                .setStyle(ButtonStyle.Secondary)
+                .setEmoji('📋')
+        );
+    }
 
     return row;
 }
@@ -1246,6 +1417,7 @@ export async function logDeal(guildId, dealData, botId = null) {
         txHash: dealData.txHash || null,
         dealInfo: dealData.dealInfo || 'P2P Deal',
         paymentMethod: dealData.paymentMethod || null,
+        network: normalizeDealNetwork(dealData.network || dealData.txHash || dealData.dealInfo),
         status: dealData.status || 'Completed',
         loggedBy: dealData.loggedBy,
         timestamp,
@@ -1463,6 +1635,18 @@ export async function resolveLatestPrices(guild) {
 /**
  * Sends transaction complete detailed log messages with unmasked user mentions to the #transaction-details channel.
  */
+export async function getP2PDealById(guildId, dealId) {
+    if (!guildId || !dealId) return null;
+    const single = await getFromDb(getP2PDealKey(guildId, dealId), null);
+    if (single) return single;
+
+    const deals = await getFromDb(getP2PDealsKey(guildId), []);
+    if (Array.isArray(deals)) {
+        return deals.find(d => d && d.dealId === dealId) || null;
+    }
+    return null;
+}
+
 export async function sendTransactionDetailsLog(guild, deal) {
     if (!guild || !deal) return;
     try {
@@ -1494,9 +1678,11 @@ export async function sendTransactionDetailsLog(guild, deal) {
         }
 
         const embed = buildDealEmbed(deal, config || DEFAULT_P2P_CONFIG, null, guild, true);
+        const componentsRow = buildTransactionDetailsComponents(deal, botId);
 
         await targetChannel.send({
-            embeds: [embed]
+            embeds: [embed],
+            components: componentsRow.components.length > 0 ? [componentsRow] : []
         });
     } catch (err) {
         logger.error('[P2P] Failed to send transaction details log:', err);
