@@ -291,8 +291,8 @@ export function calculateBuyFees({ amountUsd, isKyc, network = '' }) {
             baseFee = 2.5;
             feeLabel = '$2.50';
         } else {
-            baseFee = amt * 0.005;
-            feeLabel = '0.5%';
+            baseFee = amt * 0.0045;
+            feeLabel = '0.45%';
         }
     } else {
         if (amt <= 500) {
@@ -339,7 +339,7 @@ export function buildBuyPanelDescription(guildName) {
         `${divider}\n` +
         `$50 – $500      │ $2.00 Flat │ $2.00 + Gas\n` +
         `$501 – $1,200   │ $2.50 Flat │ $2.50 + Gas\n` +
-        `$1,201–$10,000  │ 0.5% Fee   │ 0.5% + Gas\n` +
+        `$1,201–$10,000  │ 0.45% Fee  │ 0.45% + Gas\n` +
         `\`\`\`\n` +
         `**Buy without KYC:**\n` +
         `\`\`\`text\n` +
@@ -669,6 +669,7 @@ export async function autoDeployP2PPanels(guild) {
                 m.embeds.some(e =>
                     e.description?.includes('$2.50 Flat') &&
                     e.description?.includes('$3.50 Flat') &&
+                    e.description?.includes('0.45% Fee') &&
                     e.description?.includes('BEP20 ($0) │ TRC20 (+Gas)') &&
                     e.description?.includes('live TRC20 gas fees')
                 )
