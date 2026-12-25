@@ -324,38 +324,35 @@ export function calculateBuyFees({ amountUsd, isKyc, network = '' }) {
 
 /**
  * Shared description for the #looking-to-buy portal embed (used on startup & /p2p setup-panel).
- * Matches #looking-to-sell styling while expanding embed width cleanly with aligned fee tables.
+ * Matches #looking-to-sell styling while keeping crisp aligned table columns.
  */
 export function buildBuyPanelDescription(guildName) {
-    const header = 'AMOUNT           │ BEP20 ($0 GAS) │ TRC20 (+ GAS)';
-    const divider = '─────────────────┼────────────────┼──────────────';
+    const header = 'AMOUNT          │ BEP20 ($0) │ TRC20 (+Gas)';
+    const divider = '────────────────┼────────────┼─────────────';
 
     return (
         `Welcome to **${guildName}** USDT Buying Portal!\n\n` +
         `Select an option below to open an instant 1-on-1 Middleman Buy Ticket:\n\n` +
-        `• **🟢 Buy with KYC:**\n` +
+        `**Buy with KYC:**\n` +
         `\`\`\`text\n` +
         `${header}\n` +
         `${divider}\n` +
-        `$50 – $500       │ $2.00 Flat     │ $2.00 + Gas\n` +
-        `${divider}\n` +
-        `$501 – $1,200    │ $2.50 Flat     │ $2.50 + Gas\n` +
-        `${divider}\n` +
-        `$1,201 – $10,000 │ 0.5% Fee       │ 0.5% + Gas\n` +
+        `$50 – $500      │ $2.00 Flat │ $2.00 + Gas\n` +
+        `$501 – $1,200   │ $2.50 Flat │ $2.50 + Gas\n` +
+        `$1,201–$10,000  │ 0.5% Fee   │ 0.5% + Gas\n` +
         `\`\`\`\n` +
-        `• **🟢 Buy without KYC:**\n` +
+        `**Buy without KYC:**\n` +
         `\`\`\`text\n` +
         `${header}\n` +
         `${divider}\n` +
-        `$50 – $500       │ $2.00 Flat     │ $2.00 + Gas\n` +
-        `${divider}\n` +
-        `$501 – $1,200    │ $3.50 Flat     │ $3.50 + Gas\n` +
-        `${divider}\n` +
-        `$1,201 – $10,000 │ 0.5% Fee       │ 0.5% + Gas\n` +
+        `$50 – $500      │ $2.00 Flat │ $2.00 + Gas\n` +
+        `$501 – $1,200   │ $3.50 Flat │ $3.50 + Gas\n` +
+        `$1,201–$10,000  │ 0.5% Fee   │ 0.5% + Gas\n` +
         `\`\`\`\n` +
-        `> ⚠️ **IMPORTANT — TRC20 GAS FEE NOTICE:**\n` +
-        `> **TRC20 ALWAYS COSTS EXTRA DUE TO HIGHER NETWORK GAS FEES — CHOOSE BEP20 FOR ZERO EXTRA GAS, OR BE READY TO BEAR LIVE TRC20 GAS FEES (CONFIRMED BY ADMIN IN TICKET).**\n\n` +
-        `*🛡️ All trades are 100% protected by ICN Auto-MM Security.*`
+        `> ### IMPORTANT — TRC20 GAS FEE NOTICE\n` +
+        `> **TRC20** always costs extra due to higher network gas fees.\n` +
+        `> Choose **BEP20** for **$0 gas**, or proceed only if ready to bear **live TRC20 gas fees** *(confirmed by Admin in ticket)*.\n\n` +
+        `*All trades are 100% protected by ICN Auto-MM Security.*`
     );
 }
 
@@ -672,8 +669,8 @@ export async function autoDeployP2PPanels(guild) {
                 m.embeds.some(e =>
                     e.description?.includes('$2.50 Flat') &&
                     e.description?.includes('$3.50 Flat') &&
-                    e.description?.includes('BEP20 ($0 GAS)') &&
-                    e.description?.includes('BEAR LIVE TRC20 GAS FEES')
+                    e.description?.includes('BEP20 ($0) │ TRC20 (+Gas)') &&
+                    e.description?.includes('live TRC20 gas fees')
                 )
             );
             

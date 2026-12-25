@@ -6,17 +6,25 @@ import { getColor, botConfig } from '../config/bot.js';
 const EMBED_FOOTER_SYMBOL = Symbol('titanbotFooterText');
 const EMBED_BASE_DESCRIPTION_SYMBOL = Symbol('titanbotBaseDescription');
 
+function sanitizeProseSegment(segment = '') {
+  return segment
+    .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
+    .replace(/[ \t]+/g, ' ')  // Replace consecutive spaces/tabs with single space
+    .replace(/[ \t]\n/g, '\n')  // Remove spaces before newlines
+    .replace(/\n[ \t]/g, '\n')  // Remove spaces after newlines
+    .replace(/\n{3,}/g, '\n\n');  // Limit consecutive newlines to 2
+}
+
 function sanitizeEmbedText(text = '') {
   if (typeof text !== 'string') {
     return text;
   }
 
-  return text
-    .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
-    .replace(/[ \t]+/g, ' ')  // Replace consecutive spaces/tabs with single space
-    .replace(/[ \t]\n/g, '\n')  // Remove spaces before newlines
-    .replace(/\n[ \t]/g, '\n')  // Remove spaces after newlines
-    .replace(/\n{3,}/g, '\n\n')  // Limit consecutive newlines to 2
+  // Preserve intentional whitespace alignment inside fenced code blocks (e.g. P2P fee tables)
+  const parts = text.split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? part : sanitizeProseSegment(part)))
+    .join('')
     .trim();
 }
 
